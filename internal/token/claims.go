@@ -16,13 +16,13 @@ type Claims struct {
 	jwt.RegisteredClaims
 }
 
-func newUserClaims(userID, email, firstName, lastName string, isAdmin bool, sessionID, issuer string, expireDuration time.Duration) *Claims {
+func newUserClaims(uid, email, firstName, lastName string, isAdmin bool, sessionID, issuer string, expireDuration time.Duration) *Claims {
 	now := time.Now()
 	return &Claims{
 		Email:     email,
 		FirstName: firstName,
 		LastName:  lastName,
-		Uid:       userID,
+		Uid:       uid,
 		IsAdmin:   isAdmin,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Audience:  jwt.ClaimStrings{"access"},
@@ -34,10 +34,10 @@ func newUserClaims(userID, email, firstName, lastName string, isAdmin bool, sess
 	}
 }
 
-func newRefreshClaims(userID, issuer string, expireDuration time.Duration) *Claims {
+func newRefreshClaims(uid, issuer string, expireDuration time.Duration) *Claims {
 	now := time.Now()
 	return &Claims{
-		Uid: userID,
+		Uid: uid,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Audience:  jwt.ClaimStrings{"refresh"},
 			ExpiresAt: jwt.NewNumericDate(now.Add(expireDuration)),

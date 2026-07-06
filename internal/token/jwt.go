@@ -35,8 +35,8 @@ func NewJWTMaker(secretKey, issuer, expireIn, refreshExpireIn string) (*JWTMaker
 }
 
 // GenerateToken generates an access token for the given user.
-func (s *JWTMaker) GenerateToken(userID, email, firstName, lastName string, isAdmin bool, sessionID string) (string, time.Time, error) {
-	tokenClaims := newUserClaims(userID, email, firstName, lastName, isAdmin, sessionID, s.issuer, s.expireDuration)
+func (s *JWTMaker) GenerateToken(uid, email, firstName, lastName string, isAdmin bool, sessionID string) (string, time.Time, error) {
+	tokenClaims := newUserClaims(uid, email, firstName, lastName, isAdmin, sessionID, s.issuer, s.expireDuration)
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, tokenClaims)
 	signedToken, err := token.SignedString([]byte(s.secretKey))
@@ -48,8 +48,8 @@ func (s *JWTMaker) GenerateToken(userID, email, firstName, lastName string, isAd
 }
 
 // GenerateRefreshToken generates a refresh token for the given user.
-func (s *JWTMaker) CreateRefreshToken(userID string) (string, time.Time, time.Time, error) {
-	refreshTokenClaims := newRefreshClaims(userID, s.issuer, s.refreshDuration)
+func (s *JWTMaker) CreateRefreshToken(uid string) (string, time.Time, time.Time, error) {
+	refreshTokenClaims := newRefreshClaims(uid, s.issuer, s.refreshDuration)
 
 	refreshToken := jwt.NewWithClaims(jwt.SigningMethodHS256, refreshTokenClaims)
 	signedRefreshToken, err := refreshToken.SignedString([]byte(s.secretKey))
@@ -61,7 +61,7 @@ func (s *JWTMaker) CreateRefreshToken(userID string) (string, time.Time, time.Ti
 	if !ok {
 		return "", time.Time{}, time.Time{}, fmt.Errorf("error extracting claims from refresh token")
 	}
-	slog.Debug("refresh token generated successfully", "user_id", userID, "expires_at", refreshTokenClaims.ExpiresAt.Time)
+	slog.Debug("refresh token generated successfully", "user_id", uid, "expires_at", refreshTokenClaims.ExpiresAt.Time)
 
 	return signedRefreshToken, refreshTokenClaims.IssuedAt.Time, refreshTokenClaims.ExpiresAt.Time, nil
 }

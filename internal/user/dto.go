@@ -24,8 +24,8 @@ type CreateUserRequest struct {
 	FirstName string `json:"first_name" binding:"required"`
 	LastName  string `json:"last_name" binding:"required"`
 	Email     string `json:"email" binding:"required,email"`
-	Password  string `json:"password" binding:"required"`
-	IsAdmin   bool   `json:"is_admin" binding:"required"`
+	Password  string `json:"password" binding:"required,min=8,max=64,strong_password"`
+	IsAdmin   bool   `json:"is_admin"`
 }
 
 type DeactivateUserRequest struct {
@@ -61,9 +61,13 @@ type UpdateUserRequest struct {
 	FirstName *string `json:"first_name,omitempty"`
 	LastName  *string `json:"last_name,omitempty"`
 	Email     *string `json:"email,omitempty" binding:"omitempty,email"`
-	IsActive  *bool   `json:"is_active,omitempty"`
+	//	Password  *string `json:"password,omitempty" binding:"omitempty,min=8,max=64,strong_password"`
+	IsActive *bool `json:"is_active,omitempty"`
 }
-
+type UpdateUserPasswordRequest struct {
+	CurrentPassword string `json:"current_password" binding:"required"`
+	NewPassword     string `json:"password" binding:"required,min=8,max=64,strong_password"`
+}
 type UpdateUserRoleRequest struct {
 	IsAdmin bool `json:"is_admin"`
 }

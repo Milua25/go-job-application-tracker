@@ -45,7 +45,7 @@ func TestHPP_QueryDeduplication(t *testing.T) {
 	assert.NotContains(t, w.Body.String(), "foo=b")
 }
 
-func TestHPP_QueryWhitelistFiltering(t *testing.T) {
+func TestHPP_QueryNonWhitelistedKeysPreserved(t *testing.T) {
 	opts := middleware.HPPOptions{CheckQuery: true, Whitelist: []string{"foo"}}
 	router := newHPPTestRouter(opts)
 
@@ -55,9 +55,12 @@ func TestHPP_QueryWhitelistFiltering(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusOK, w.Code)
-	// bar is not whitelisted and should be removed from the query
+	// query filtering only dedupes repeated keys; it must not delete
+	// distinct keys that aren't on the whitelist, or every endpoint that
+	// takes filter/pagination query params outside a fixed global list
+	// would have them silently stripped.
 	assert.Contains(t, w.Body.String(), "foo=a")
-	assert.NotContains(t, w.Body.String(), "bar=x")
+	assert.Contains(t, w.Body.String(), "bar=x")
 }
 
 func TestHPP_QueryFilterDisabled(t *testing.T) {

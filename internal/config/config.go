@@ -2,14 +2,20 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 	"time"
 
+	"github.com/Milua25/go-job-application-tracker/pkg/utils"
 	"github.com/joho/godotenv"
 )
 
-const minSecretLength = 32
+const (
+	minSecretLength   = 32
+	minPasswordLength = 8
+	maxPasswordLength = 64
+)
 
 type Config struct {
 	Server    ServerConfig
@@ -64,7 +70,7 @@ type RateLimitConfig struct {
 	Reset time.Duration
 }
 
-func getEnv(key, defaultValue string) string {
+func getEnvAsString(key, defaultValue string) string {
 	value := os.Getenv(key)
 	if value == "" {
 		return defaultValue
@@ -120,49 +126,76 @@ func (d DbConfig) URL() string {
 func LoadConfig() (*Config, error) {
 	_ = godotenv.Load()
 
-	if len(getEnv("JWT_SECRET_KEY", "secret")) < minSecretLength || len(getEnv("SESSION_SECRET", "")) < minSecretLength || len(getEnv("CSRF_SECRET", "")) < minSecretLength {
-		return nil, fmt.Errorf("JWT_SECRET_KEY, SESSION_SECRET, and CSRF_SECRET must be at least %d characters long", minSecretLength)
+	slog.Info("Loading configuration...")
+
+	jwtSecret := getEnvAsString("JWT_SECRET_KEY", "secret")
+	if len(jwtSecret) < minSecretLength {
+		return nil, fmt.Errorf("JWT_SECRET_KEY must be at least %d characters long", minSecretLength)
+	}
+
+	// Check if SESSION_SECRET and CSRF_SECRET are at least minSecretLength characters long
+	sessionSecret := getEnvAsString("SESSION_SECRET", "")
+	if len(sessionSecret) < minSecretLength {
+		return nil, fmt.Errorf("SESSION_SECRET must be at least %d characters long", minSecretLength)
+	}
+
+	csrfSecret := getEnvAsString("CSRF_SECRET", "")
+	if len(csrfSecret) < minSecretLength {
+		return nil, fmt.Errorf("CSRF_SECRET must be at least %d characters long", minSecretLength)
+	}
+
+	// ADMIN_PASSWORD has no default: bootStrapAdmin uses it to create a real
+	// admin account on first run, so silently falling back to a well-known
+	// password would leave every fresh deployment with a guessable admin
+	// login until someone thought to change it.
+	adminPassword := getEnvAsString("ADMIN_PASSWORD", "")
+	if len(adminPassword) < minPasswordLength || len(adminPassword) > maxPasswordLength || !utils.IsStrongPassword(adminPassword) {
+		return nil, fmt.Errorf(
+			"ADMIN_PASSWORD must be set and be %d-%d characters long with upper case, lower case, numeric, and special characters",
+			minPasswordLength, maxPasswordLength,
+		)
 	}
 
 	cfg := &Config{
 		Server: ServerConfig{
-			Port:            getEnv("SERVER_PORT", "8000"),
-			Addr:            getEnv("SERVER_ADDR", "0.0.0.0"),
+			Port:            getEnvAsString("SERVER_PORT", "8000"),
+			Addr:            getEnvAsString("SERVER_ADDR", "0.0.0.0"),
 			ReadTimeout:     getEnvAsDuration("SERVER_READ_TIMEOUT", 10*time.Second),
 			WriteTimeout:    getEnvAsDuration("SERVER_WRITE_TIMEOUT", 30*time.Second),
 			IdleTimeout:     getEnvAsDuration("SERVER_IDLE_TIMEOUT", 60*time.Second),
 			ShutdownTimeout: getEnvAsDuration("SERVER_SHUTDOWN_TIMEOUT", 30*time.Second),
 		},
 		DB: DbConfig{
-			Host:                   getEnv("DB_HOST", "localhost"),
-			Port:                   getEnv("DB_PORT", "5432"),
-			User:                   getEnv("DB_USER", "user"),
-			Password:               getEnv("DB_PASSWORD", "password"),
-			Name:                   getEnv("DB_NAME", "dbname"),
-			TimeZone:               getEnv("DB_TIMEZONE", "UTC"),
+			Host:                   getEnvAsString("DB_HOST", "localhost"),
+			Port:                   getEnvAsString("DB_PORT", "5432"),
+			User:                   getEnvAsString("DB_USER", "user"),
+			Password:               getEnvAsString("DB_PASSWORD", "password"),
+			Name:                   getEnvAsString("DB_NAME", "dbname"),
+			TimeZone:               getEnvAsString("DB_TIMEZONE", "UTC"),
 			MinIdleConns:           getEnvAsInt("DB_MIN_IDLE_CONNS", 2),
 			MaxOpenConns:           getEnvAsInt("DB_MAX_OPEN_CONNS", 10),
 			DefaultTimeoutDuration: getEnvAsInt("DB_DEFAULT_TIMEOUT_DURATION", 60), // in seconds
 			ConnMaxLifetime:        getEnvAsInt("DB_CONN_MAX_LIFETIME", 3600),      // in seconds (default 1 hour)
 		},
 		JWT: JWTConfig{
-			SecretKey:        getEnv("JWT_SECRET_KEY", "secret"),
-			ExpiresIn:        getEnv("JWT_EXPIRES_IN", "15m"),
-			RefreshExpiresIn: getEnv("JWT_REFRESH_EXPIRES_IN", "168h"),
-			Issuer:           getEnv("JWT_ISSUER", "your-issuer"),
+			SecretKey:        jwtSecret,
+			ExpiresIn:        getEnvAsString("JWT_EXPIRES_IN", "15m"),
+			RefreshExpiresIn: getEnvAsString("JWT_REFRESH_EXPIRES_IN", "168h"),
+			Issuer:           getEnvAsString("JWT_ISSUER", "your-issuer"),
 		},
 		Security: SecurityConfig{
-			SessionSecret: getEnv("SESSION_SECRET", ""),
-			CSRFSecret:    getEnv("CSRF_SECRET", ""),
+			SessionSecret: sessionSecret,
+			CSRFSecret:    csrfSecret,
 		},
 		Admin: AdminConfig{
-			Email:    getEnv("ADMIN_EMAIL", "admin@example.com"),
-			Password: getEnv("ADMIN_PASSWORD", "adminpassword"),
+			Email:    getEnvAsString("ADMIN_EMAIL", "admin@example.com"),
+			Password: adminPassword,
 		},
 		RateLimit: RateLimitConfig{
 			Limit: getEnvAsInt("RATE_LIMIT", 10),
 			Reset: getEnvAsDuration("RATE_LIMIT_RESET", time.Minute),
 		},
 	}
+
 	return cfg, nil
 }

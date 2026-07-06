@@ -3,8 +3,11 @@ package user
 import (
 	"errors"
 	"log/slog"
+	"strconv"
 
+	"github.com/Milua25/go-job-application-tracker/internal/authctx"
 	"github.com/Milua25/go-job-application-tracker/internal/render"
+	"github.com/Milua25/go-job-application-tracker/pkg/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -18,8 +21,13 @@ func NewUserHandler(store Repository, sessionRevoker SessionRevoker) *UserHandle
 }
 
 func (h *UserHandler) RegisterRoutes(r gin.IRouter, authMiddleware, adminMiddleware gin.HandlerFunc) {
+	g := r.Group("/users", authMiddleware)
+	g.GET("/me", h.GetMe)
+	g.PATCH("/me", h.UpdateMe)
+	g.PATCH("/me/password", h.UpdateUserPassword)
+
 	// Admin-only routes
-	admin := r.Group("/users", authMiddleware, adminMiddleware)
+	admin := g.Group("", adminMiddleware)
 	admin.GET("", h.GetAllUsers)
 	admin.GET("/:id", h.GetUserByID)
 	admin.POST("", h.CreateUser)
@@ -29,10 +37,16 @@ func (h *UserHandler) RegisterRoutes(r gin.IRouter, authMiddleware, adminMiddlew
 	admin.GET("/sessions", h.FindAllLoginUsers)
 }
 
+// GetAllUsers returns a paginated list of users. Supported query params:
+// page (default 1), limit (default 20, max 100).
 func (h *UserHandler) GetAllUsers(c *gin.Context) {
 	slog.Debug("fetching all users")
 
-	users, err := h.svc.getAll(c.Request.Context())
+	var params ListParams
+	params.Page, _ = strconv.Atoi(c.Query("page"))
+	params.Limit, _ = strconv.Atoi(c.Query("limit"))
+
+	users, total, err := h.svc.getAll(c.Request.Context(), &params)
 	if err != nil {
 		slog.Error("failed to fetch all users", "error", err)
 		render.InternalServerError(c, "failed to get all users", err)
@@ -43,7 +57,67 @@ func (h *UserHandler) GetAllUsers(c *gin.Context) {
 	render.OK(c, gin.H{
 		"message": "get all users",
 		"users":   toUserResps(users),
+		"total":   total,
+		"page":    params.Page,
+		"limit":   params.Limit,
 	})
+}
+
+func (h *UserHandler) GetMe(c *gin.Context) {
+	id := c.GetString(authctx.ContextKeyUID)
+	slog.Debug("fetching current user", "user_id", id)
+
+	u, err := h.svc.getByID(c.Request.Context(), id)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			render.NotFoundError(c, "user not found", err)
+			return
+		}
+		slog.Error("failed to fetch current user", "user_id", id, "error", err)
+		render.InternalServerError(c, "failed to get current user", err)
+		return
+	}
+
+	render.OK(c, gin.H{
+		"message": "get current user",
+		"user":    toUserResp(u),
+	})
+}
+
+func (h *UserHandler) UpdateMe(c *gin.Context) {
+	id := c.GetString(authctx.ContextKeyUID)
+
+	if _, err := uuid.Parse(id); err != nil {
+		render.BadRequestError(c, "invalid user id", err)
+		return
+	}
+
+	var req UpdateUserRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		render.ValidationError(c, err)
+		return
+	}
+
+	u, err := h.svc.updateByID(c.Request.Context(), id, req)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrNotFound):
+			render.NotFoundError(c, "user not found", err)
+		case errors.Is(err, ErrEmailInUse):
+			render.ConflictResponseError(c, "email already in use", err)
+		default:
+			slog.Error("failed to update user", "user_id", id, "error", err)
+			render.InternalServerError(c, "failed to update user", err)
+		}
+		return
+	}
+
+	slog.Info("user updated successfully", "user_id", id)
+	render.OK(c, gin.H{
+		"message": "user updated successfully",
+		"user":    toUserResp(u),
+	})
+
 }
 
 func (h *UserHandler) GetUserByID(c *gin.Context) {
@@ -191,12 +265,15 @@ func (h *UserHandler) DeactivateReactivateUser(c *gin.Context) {
 			return
 		}
 		if err := h.svc.updateUserRole(c.Request.Context(), id, req); err != nil {
-			slog.Error("failed to update user role", "user_id", id, "error", err)
-			if errors.Is(err, ErrNotFound) {
+			switch {
+			case errors.Is(err, ErrNotFound):
 				render.NotFoundError(c, "user not found", err)
-				return
+			case errors.Is(err, ErrLastAdmin):
+				render.ConflictResponseError(c, "cannot remove admin role from the last remaining admin", err)
+			default:
+				slog.Error("failed to update user role", "user_id", id, "error", err)
+				render.InternalServerError(c, "failed to update user role", err)
 			}
-			render.InternalServerError(c, "failed to update user role", err)
 			return
 		}
 		slog.Info("user role updated successfully", "user_id", id)
@@ -247,6 +324,56 @@ func (h *UserHandler) FindAllLoginUsers(c *gin.Context) {
 	})
 }
 
-// func setActiveStatus(c *gin.Context, isActive bool) {
+func (h *UserHandler) GetUserByEmail(c *gin.Context) {}
 
-// }
+func (h *UserHandler) UpdateUserPassword(c *gin.Context) {
+	var req UpdateUserPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		render.ValidationError(c, err)
+		return
+	}
+
+	// check if the password is the same as the current password
+	id := c.GetString(authctx.ContextKeyUID)
+
+	// convert id to uuid.UUID
+	uuidID, err := uuid.Parse(id)
+	if err != nil {
+		slog.Error("failed to parse user id", "user_id", id, "error", err)
+		render.InternalServerError(c, "failed to parse user id", err)
+		return
+	}
+
+	// fetch the user by ID
+	user, err := h.svc.getByID(c.Request.Context(), id)
+	if err != nil {
+		slog.Error("failed to fetch user", "user_id", id, "error", err)
+		render.InternalServerError(c, "failed to fetch user", err)
+		return
+	}
+
+	if !utils.VerifyPassword(user.PasswordHash, req.CurrentPassword) {
+		render.ForbiddenResponseError(c, "current password is incorrect", errors.New("password is incorrect"))
+		return
+	}
+
+	// update the user password
+	if err := h.svc.updatePassword(c.Request.Context(), id, req.NewPassword); err != nil {
+		slog.Error("failed to update user password", "user_id", id, "error", err)
+		render.InternalServerError(c, "failed to update user password", err)
+		return
+	}
+
+	// revoke all sessions for the user
+	if err := h.svc.sessionRevoker.DeleteSessionsByUserID(c.Request.Context(), uuidID); err != nil {
+		slog.Error("failed to revoke sessions for user", "user_id", id, "error", err)
+		render.InternalServerError(c, "failed to revoke sessions for user", err)
+		return
+	}
+
+	slog.Info("user password updated successfully", "user_id", id)
+	render.OK(c, gin.H{
+		"message": "user password updated successfully",
+	})
+
+}

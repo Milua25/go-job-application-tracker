@@ -61,7 +61,15 @@ func VerifyPassword(hashedPassword, password string) bool {
 }
 
 func StrongPassword(fl validator.FieldLevel) bool {
-	password := fl.Field().String()
+	return IsStrongPassword(fl.Field().String())
+}
+
+// IsStrongPassword reports whether password contains at least one upper
+// case, lower case, digit, and punctuation/symbol character. It does not
+// check length; callers enforce that separately (e.g. via a "min"/"max"
+// validator tag, or directly for non-request-bound checks like startup
+// config validation).
+func IsStrongPassword(password string) bool {
 	var hasUpper, hasLower, hasNumber, hasSpecial bool
 	for _, char := range password {
 		switch {

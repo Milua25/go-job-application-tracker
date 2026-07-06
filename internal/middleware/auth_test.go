@@ -36,7 +36,8 @@ func newAuthTestUser(isAdmin bool) *user.User {
 func issueAccessToken(t *testing.T, maker *token.JWTMaker, isAdmin bool) string {
 	t.Helper()
 
-	tok, _, err := maker.GenerateToken(newAuthTestUser(isAdmin), uuid.NewString())
+	u := newAuthTestUser(isAdmin)
+	tok, _, err := maker.GenerateToken(u.ID.String(), u.Email, u.FirstName, u.LastName, u.IsAdmin, uuid.NewString())
 	require.NoError(t, err)
 	return tok
 }

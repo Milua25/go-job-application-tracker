@@ -11,7 +11,7 @@ import (
 func Cors() gin.HandlerFunc {
 	return cors.New(cors.Config{
 		AllowOrigins:              []string{"http://localhost:8000"},
-		AllowMethods:              []string{"GET", "POST", "PUT", "DELETE"},
+		AllowMethods:              []string{"GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"},
 		AllowHeaders:              []string{"Origin", "Content-Type", "Authorization", "X-CSRF-TOKEN"},
 		ExposeHeaders:             []string{"Content-Length", "X-CSRF-TOKEN"},
 		AllowCredentials:          true,
