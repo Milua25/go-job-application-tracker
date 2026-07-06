@@ -3,7 +3,7 @@ package sqlconnect
 import (
 	"context"
 	"database/sql"
-	"log/slog"
+	"time"
 
 	"github.com/Milua25/go-job-application-tracker/internal/token"
 	"github.com/google/uuid"
@@ -32,11 +32,10 @@ func (s *SessionStore) GetSessionByID(ctx context.Context, sessionID string) (*t
 	return &sess, nil
 }
 
-func (s *SessionStore) RevokeSessionByToken(ctx context.Context, refreshToken string) error {
-	slog.Info("revoking session", "token_hash", refreshToken[:8])
+func (s *SessionStore) RevokeSessionByID(ctx context.Context, id uuid.UUID) error {
 	return withTx(s.db.WithContext(ctx), func(tx *gorm.DB) error {
 		return tx.Model(&token.Session{}).
-			Where("refresh_token = ?", refreshToken).
+			Where("id = ?", id).
 			Update("is_revoked", true).Error
 	}, &sql.TxOptions{})
 }
@@ -60,14 +59,40 @@ func (s *SessionStore) DeleteSessionsByUserID(ctx context.Context, userID uuid.U
 	}, &sql.TxOptions{})
 }
 
-func (s *SessionStore) GetSessionByRefreshToken(ctx context.Context, refreshToken string) (*token.Session, error) {
-	var sess token.Session
-	err := s.db.WithContext(ctx).First(&sess, "refresh_token = ?", refreshToken).Error
+func (s *SessionStore) CreateRefreshToken(ctx context.Context, rt *token.RefreshToken) error {
+	return withTx(s.db.WithContext(ctx), func(tx *gorm.DB) error {
+		return tx.Create(rt).Error
+	}, &sql.TxOptions{})
+}
+
+func (s *SessionStore) GetRefreshTokenByHash(ctx context.Context, tokenHash string) (*token.RefreshToken, error) {
+	var rt token.RefreshToken
+	err := s.db.WithContext(ctx).First(&rt, "token_hash = ?", tokenHash).Error
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return nil, token.ErrNotFound
 		}
 		return nil, err
 	}
-	return &sess, nil
+	return &rt, nil
+}
+
+// MarkRefreshTokenUsed atomically marks the token as consumed, but only if
+// it has not already been consumed. The returned bool reports whether this
+// call won that race: false means the token was already used - by a prior
+// rotation, a replay, or a concurrent request for the same token - which
+// the caller should treat as refresh token reuse.
+func (s *SessionStore) MarkRefreshTokenUsed(ctx context.Context, id uuid.UUID) (bool, error) {
+	var claimed bool
+	err := withTx(s.db.WithContext(ctx), func(tx *gorm.DB) error {
+		result := tx.Model(&token.RefreshToken{}).
+			Where("id = ? AND used_at IS NULL", id).
+			Update("used_at", time.Now())
+		if result.Error != nil {
+			return result.Error
+		}
+		claimed = result.RowsAffected > 0
+		return nil
+	}, &sql.TxOptions{})
+	return claimed, err
 }

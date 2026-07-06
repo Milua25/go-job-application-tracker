@@ -31,16 +31,24 @@ func (s *UserStore) GetByID(ctx context.Context, id string) (*user.User, error) 
 	return &u, nil
 }
 
-func (s *UserStore) GetAll(ctx context.Context) ([]*user.User, error) {
-	slog.Debug("fetching all users")
+func (s *UserStore) GetAll(ctx context.Context, params user.ListParams) ([]*user.User, int64, error) {
+	slog.Debug("fetching all users", "page", params.Page, "limit", params.Limit)
+
+	var total int64
+	if err := s.db.WithContext(ctx).Model(&user.User{}).Count(&total).Error; err != nil {
+		slog.Error("failed to count users", "error", err)
+		return nil, 0, err
+	}
+
 	var users []*user.User
-	err := s.db.WithContext(ctx).Find(&users).Error
+	offset := (params.Page - 1) * params.Limit
+	err := s.db.WithContext(ctx).Order("created_at DESC").Offset(offset).Limit(params.Limit).Find(&users).Error
 	if err != nil {
 		slog.Error("failed to fetch all users", "error", err)
-		return nil, err
+		return nil, 0, err
 	}
 	slog.Debug("all users fetched successfully", "count", len(users))
-	return users, nil
+	return users, total, nil
 }
 
 func (s *UserStore) Create(ctx context.Context, u *user.User) error {
@@ -94,6 +102,16 @@ func (s *UserStore) Delete(ctx context.Context, id string) error {
 		slog.Debug("user deleted successfully", "user_id", id)
 		return nil
 	}, &sql.TxOptions{})
+}
+
+func (s *UserStore) CountAdmins(ctx context.Context) (int64, error) {
+	var count int64
+	err := s.db.WithContext(ctx).Model(&user.User{}).Where("is_admin = ?", true).Count(&count).Error
+	if err != nil {
+		slog.Error("failed to count admins", "error", err)
+		return 0, err
+	}
+	return count, nil
 }
 
 func (s *UserStore) FindAllWithSessions(ctx context.Context) ([]*user.User, error) {

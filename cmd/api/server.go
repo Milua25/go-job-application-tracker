@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/Milua25/go-job-application-tracker/internal/audit"
 	"github.com/Milua25/go-job-application-tracker/internal/auth"
 	"github.com/Milua25/go-job-application-tracker/internal/config"
 	"github.com/Milua25/go-job-application-tracker/internal/healthcheck"
@@ -19,7 +20,10 @@ import (
 	"github.com/Milua25/go-job-application-tracker/internal/routers"
 	"github.com/Milua25/go-job-application-tracker/internal/token"
 	"github.com/Milua25/go-job-application-tracker/internal/user"
+	"github.com/Milua25/go-job-application-tracker/pkg/utils"
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
+	"github.com/go-playground/validator/v10"
 )
 
 type app struct {
@@ -30,6 +34,13 @@ type app struct {
 }
 
 func (a *app) run() error {
+	// register custom validation for strong password
+	if v, ok := binding.Validator.Engine().(*validator.Validate); ok {
+		if err := v.RegisterValidation("strong_password", utils.StrongPassword); err != nil {
+			return fmt.Errorf("failed to register strong password validation: %w", err)
+		}
+	}
+
 	tokenMaker, err := token.NewJWTMaker(
 		a.cfg.JWT.SecretKey,
 		a.cfg.JWT.Issuer,
@@ -41,14 +52,16 @@ func (a *app) run() error {
 		return fmt.Errorf("invalid JWT config: %w", err)
 	}
 
-	userHandler := user.NewUserHandler(a.pgStore.User)
+	userHandler := user.NewUserHandler(a.pgStore.User, a.pgStore.Session)
 	healthcheckHandler := healthcheck.NewHealthCheckHandler(a.sqlDB)
 	authHandler := auth.NewAuthHandler(a.pgStore.User, a.pgStore.Session, tokenMaker)
+	auditHandler := audit.NewAuditHandler(a.pgStore.Audit)
 
 	router := gin.New()
 	router.Use(a.middleware...)
+	router.Use(middleware.AuditMiddleware(a.pgStore.Audit))
 
-	routers.RegisterV1Routes(router, middleware.AuthMiddleware(tokenMaker), middleware.GetAdminMiddleware(tokenMaker), userHandler, healthcheckHandler, authHandler)
+	routers.RegisterV1Routes(router, middleware.AuthMiddleware(tokenMaker), middleware.GetAdminMiddleware(tokenMaker), userHandler, healthcheckHandler, authHandler, auditHandler)
 
 	addr := fmt.Sprintf("%s:%s", a.cfg.Server.Addr, a.cfg.Server.Port)
 	srv := &http.Server{

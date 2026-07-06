@@ -95,7 +95,7 @@ func (h *AuthHandler) LoginUser(c *gin.Context) {
 		return
 	}
 
-	foundUser, accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpiresAt, err := h.authService.loginUser(c.Request.Context(), loginReq)
+	foundUser, sessionID, accessToken, accessTokenExpiresAt, refreshToken, refreshTokenExpiresAt, err := h.authService.loginUser(c.Request.Context(), loginReq)
 	if err != nil {
 		if errors.Is(err, ErrInvalidCredentials) {
 			render.UnauthorizedBasicResponseError(c, "invalid email or password", err)
@@ -111,6 +111,7 @@ func (h *AuthHandler) LoginUser(c *gin.Context) {
 		FirstName:             foundUser.FirstName,
 		LastName:              foundUser.LastName,
 		Email:                 foundUser.Email,
+		SessionID:             sessionID,
 		AccessToken:           accessToken,
 		RefreshToken:          refreshToken,
 		AccessTokenExpiresAt:  accessTokenExpiresAt,
@@ -151,7 +152,7 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 		return
 	}
 
-	newAccessToken, accessTokenExpiresAt, err := h.authService.RefreshAccessToken(c.Request.Context(), refreshReq)
+	newAccessToken, accessTokenExpiresAt, newRefreshToken, refreshTokenExpiresAt, err := h.authService.RefreshAccessToken(c.Request.Context(), refreshReq)
 	if err != nil {
 		if errors.Is(err, ErrInvalidRefreshToken) {
 			render.UnauthorizedBasicResponseError(c, "invalid or expired refresh token", err)
@@ -164,8 +165,10 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 	render.OK(c, gin.H{
 		"message": "token refreshed successfully",
 		"data": RenewAccessTokenResp{
-			AccessToken:          newAccessToken,
-			AccessTokenExpiresAt: accessTokenExpiresAt,
+			AccessToken:           newAccessToken,
+			AccessTokenExpiresAt:  accessTokenExpiresAt,
+			RefreshToken:          newRefreshToken,
+			RefreshTokenExpiresAt: refreshTokenExpiresAt,
 		},
 	})
 }

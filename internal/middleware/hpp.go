@@ -25,7 +25,7 @@ func (opts HPPOptions) Hpp() gin.HandlerFunc {
 		}
 		if opts.CheckQuery && c.Request.URL.Query() != nil {
 			// filter query parameters
-			filterQueryParameters(c, opts.Whitelist)
+			filterQueryParameters(c)
 		}
 		c.Next()
 	}
@@ -52,16 +52,22 @@ func filterParameters(c *gin.Context, whitelist []string) {
 	}
 }
 
-// filterQueryParameters filters query parameters based on the whitelist
-func filterQueryParameters(c *gin.Context, whitelist []string) {
+// filterQueryParameters collapses any query parameter repeated multiple
+// times down to its first value, mitigating HTTP Parameter Pollution. It
+// does not remove parameters outright - restricting which query keys an
+// endpoint accepts is that handler's responsibility, not this generic
+// middleware's; deleting unlisted keys here would silently break any
+// endpoint's filters that aren't on a fixed, global whitelist.
+func filterQueryParameters(c *gin.Context) {
 	query := c.Request.URL.Query()
+	changed := false
 	for key, values := range query {
 		if len(values) > 1 {
 			query.Set(key, values[0])
-		}
-		if !slices.Contains(whitelist, key) {
-			delete(query, key)
+			changed = true
 		}
 	}
-	c.Request.URL.RawQuery = query.Encode()
+	if changed {
+		c.Request.URL.RawQuery = query.Encode()
+	}
 }
