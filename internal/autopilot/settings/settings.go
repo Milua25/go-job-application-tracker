@@ -1,0 +1,120 @@
+// Package settings loads autopilot's config.yaml and environment variables.
+package settings
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/Milua25/go-job-application-tracker/internal/config"
+	"github.com/joho/godotenv"
+	"gopkg.in/yaml.v3"
+)
+
+type Settings struct {
+	Search  Search  `yaml:"search"`
+	Filter  Filter  `yaml:"filter"`
+	Sources Sources `yaml:"sources"`
+
+	DB            config.DbConfig `yaml:"-"`
+	JSearchAPIKey string          `yaml:"-"`
+}
+
+type Search struct {
+	Roles         []string `yaml:"roles"`
+	Keywords      []string `yaml:"keywords"`
+	Location      string   `yaml:"location"`
+	IncludeRemote bool     `yaml:"include_remote"`
+}
+
+type Filter struct {
+	TitleAny          []string `yaml:"title_any"`
+	SeniorityAny      []string `yaml:"seniority_any"`
+	LocationAny       []string `yaml:"location_any"`
+	RemoteLocationAny []string `yaml:"remote_location_any"`
+}
+
+type Sources struct {
+	JSearch    JSearch  `yaml:"jsearch"`
+	Greenhouse []string `yaml:"greenhouse"`
+	Lever      []string `yaml:"lever"`
+	LeverEU    []string `yaml:"lever_eu"`
+	Ashby      []string `yaml:"ashby"`
+}
+
+type JSearch struct {
+	Enabled           bool     `yaml:"enabled"`
+	Country           string   `yaml:"country"`
+	DatePosted        string   `yaml:"date_posted"`
+	PagesPerSearch    int      `yaml:"pages_per_search"`
+	ExcludePublishers []string `yaml:"exclude_publishers"`
+}
+
+// Load reads the YAML file at path and the environment. A .env file next to
+// the YAML file is loaded too, so scheduled runs work from any directory;
+// variables that are already set win.
+func Load(path string) (*Settings, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+
+	envPath := filepath.Join(filepath.Dir(path), ".env")
+	if err := godotenv.Load(envPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// The parser's error can quote the offending line, which may hold a secret.
+		return nil, fmt.Errorf("could not parse %s", envPath)
+	}
+
+	var s Settings
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&s); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if err := s.validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+
+	// Only the DB_* variables are needed here. config.LoadConfig also demands
+	// the API server's JWT, session and admin secrets, which this tool never uses.
+	s.DB = config.DbConfig{
+		Host:                   env("DB_HOST", "localhost"),
+		Port:                   env("DB_PORT", "5432"),
+		User:                   env("DB_USER", "user"),
+		Password:               env("DB_PASSWORD", "password"),
+		Name:                   env("DB_NAME", "dbname"),
+		TimeZone:               env("DB_TIMEZONE", "UTC"),
+		DefaultTimeoutDuration: 60,
+	}
+	s.JSearchAPIKey = strings.TrimSpace(os.Getenv("JSEARCH_API_KEY"))
+	return &s, nil
+}
+
+func (s *Settings) validate() error {
+	j := s.Sources.JSearch
+	if !j.Enabled {
+		return nil
+	}
+	if len(j.Country) != 2 {
+		return errors.New("sources.jsearch.country must be a two-letter country code")
+	}
+	if !slices.Contains([]string{"all", "today", "3days", "week", "month"}, j.DatePosted) {
+		return errors.New("sources.jsearch.date_posted must be all, today, 3days, week or month")
+	}
+	if j.PagesPerSearch < 1 || j.PagesPerSearch > 20 {
+		return errors.New("sources.jsearch.pages_per_search must be between 1 and 20")
+	}
+	return nil
+}
+
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}

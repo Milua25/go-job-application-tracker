@@ -27,3 +27,8 @@ coverage.html
 vendor/
 docs/job_tracker.dbml
 notes/txt
+
+# Autopilot
+/resume/
+/output/
+/bin/

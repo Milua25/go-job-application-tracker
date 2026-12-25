@@ -1,0 +1,44 @@
+# Autopilot settings. API keys do not belong here: put them in .env.
+
+search:
+  roles:
+    - senior devops engineer
+    - senior platform engineer
+    - senior kubernetes engineer
+  # Extra words added to every search, e.g. [terraform, aws].
+  keywords: []
+  location: Ontario, Canada
+  # Also search for remote jobs across the country.
+  include_remote: true
+
+# Results that do not pass these checks are not saved.
+filter:
+  # The title must contain at least one of these...
+  title_any: [devops, devsecops, platform, kubernetes, sre, site reliability, infrastructure, cloud]
+  # ...and at least one of these. Empty means any seniority.
+  seniority_any: [senior, sr, staff, lead, principal]
+  # On-site and hybrid jobs must match one of these. Short upper-case
+  # entries such as ON are matched with exact case.
+  location_any: [Ontario, "ON", Toronto, Ottawa, Mississauga, Waterloo, Kitchener, Hamilton, London Ontario, Markham, Brampton, Vaughan]
+  # Remote jobs can match one of these instead. Remote jobs with no stated
+  # location are kept.
+  remote_location_any: [Canada, North America, Americas, Anywhere, Worldwide, Global]
+
+sources:
+  jsearch:
+    enabled: true
+    country: ca
+    # all, today, 3days, week or month
+    date_posted: 3days
+    # Each page is one request credit. With the defaults above, one run uses
+    # 3 roles x 2 searches (Ontario + remote) x 1 page = 6 credits.
+    pages_per_search: 1
+    exclude_publishers: [LinkedIn, Indeed]
+
+  # Optional company job boards. Use the name from the board's URL, e.g.
+  # jobs.lever.co/<name>, jobs.ashbyhq.com/<name>.
+  greenhouse: []
+  lever: []
+  # Lever boards hosted at jobs.eu.lever.co.
+  lever_eu: []
+  ashby: []
