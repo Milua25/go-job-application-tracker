@@ -149,3 +149,14 @@ func TestParseAdd(t *testing.T) {
 		assert.ErrorIs(t, err, errUsage, bad)
 	}
 }
+
+func TestMatch_PreviewSendsNothingAndNeedsNoKeyOrDatabase(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte("match: {resume: cv.md}"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cv.md"), []byte("# Jordan Example\n\n## Work\n\n- Jordan wrote Go\n"), 0o600))
+	out := &bytes.Buffer{}
+	require.NoError(t, runMatch(context.Background(), []string{"--preview", "--config", cfg}, out, io.Discard))
+	assert.Contains(t, out.String(), "wrote Go")
+	assert.NotContains(t, out.String(), "Jordan")
+}

@@ -21,6 +21,11 @@ import (
 // writes is rolled back.
 func newStore(t *testing.T) *store.JobStore {
 	t.Helper()
+	return store.NewJobStore(newTx(t))
+}
+
+func newTx(t *testing.T) *gorm.DB {
+	t.Helper()
 	dsn := os.Getenv("AUTOPILOT_TEST_DSN")
 	if dsn == "" {
 		t.Skip("AUTOPILOT_TEST_DSN is not set")
@@ -33,7 +38,7 @@ func newStore(t *testing.T) *store.JobStore {
 		tx.Rollback()
 		closeDB(db)
 	})
-	return store.NewJobStore(tx)
+	return tx
 }
 
 func closeDB(db *gorm.DB) {

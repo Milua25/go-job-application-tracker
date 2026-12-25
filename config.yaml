@@ -42,3 +42,16 @@ sources:
   # Lever boards hosted at jobs.eu.lever.co.
   lever_eu: []
   ashby: []
+
+match:
+  # Paths are relative to this file. Git ignores both folders.
+  resume: resume/master.md
+  output_dir: output
+  # claude-sonnet-5-6 costs about half as much, claude-haiku-5-5 far less.
+  model: claude-opus-5-6
+  # low, medium, high, xhigh or max. Higher costs more.
+  effort: medium
+  # Jobs that score at least this much get a tailored resume.
+  threshold: 70
+  # Limits what one run can cost.
+  max_jobs_per_run: 20

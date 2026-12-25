@@ -20,9 +20,21 @@ type Settings struct {
 	Search  Search  `yaml:"search"`
 	Filter  Filter  `yaml:"filter"`
 	Sources Sources `yaml:"sources"`
+	Match   Match   `yaml:"match"`
 
 	DB            config.DbConfig `yaml:"-"`
 	JSearchAPIKey string          `yaml:"-"`
+
+	AnthropicAPIKey string `yaml:"-"`
+}
+
+type Match struct {
+	Resume        string `yaml:"resume"`
+	OutputDir     string `yaml:"output_dir"`
+	Model         string `yaml:"model"`
+	Effort        string `yaml:"effort"`
+	Threshold     int    `yaml:"threshold"`
+	MaxJobsPerRun int    `yaml:"max_jobs_per_run"`
 }
 
 type Search struct {
@@ -70,7 +82,10 @@ func Load(path string) (*Settings, error) {
 		return nil, fmt.Errorf("could not parse %s", envPath)
 	}
 
-	var s Settings
+	s := Settings{Match: Match{
+		Resume: "resume/master.md", OutputDir: "output", Model: "claude-opus-5-6",
+		Effort: "medium", Threshold: 70, MaxJobsPerRun: 20,
+	}}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&s); err != nil {
@@ -78,6 +93,17 @@ func Load(path string) (*Settings, error) {
 	}
 	if err := s.validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+
+	// Paths in the file are relative to the file, not to where the command runs.
+	dir, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range []*string{&s.Match.Resume, &s.Match.OutputDir} {
+		if !filepath.IsAbs(*p) {
+			*p = filepath.Join(dir, *p)
+		}
 	}
 
 	// Only the DB_* variables are needed here. config.LoadConfig also demands
@@ -92,10 +118,24 @@ func Load(path string) (*Settings, error) {
 		DefaultTimeoutDuration: 60,
 	}
 	s.JSearchAPIKey = strings.TrimSpace(os.Getenv("JSEARCH_API_KEY"))
+	s.AnthropicAPIKey = strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
 	return &s, nil
 }
 
 func (s *Settings) validate() error {
+	m := s.Match
+	if m.Resume == "" || m.OutputDir == "" || m.Model == "" {
+		return errors.New("match.resume, match.output_dir and match.model cannot be empty")
+	}
+	if !slices.Contains([]string{"low", "medium", "high", "xhigh", "max"}, m.Effort) {
+		return errors.New("match.effort must be low, medium, high, xhigh or max")
+	}
+	if m.Threshold < 0 || m.Threshold > 100 {
+		return errors.New("match.threshold must be between 0 and 100")
+	}
+	if m.MaxJobsPerRun < 1 {
+		return errors.New("match.max_jobs_per_run must be at least 1")
+	}
 	j := s.Sources.JSearch
 	if !j.Enabled {
 		return nil
