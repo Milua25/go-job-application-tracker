@@ -12,6 +12,7 @@ import (
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/job"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/settings"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/store"
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/style"
 	"github.com/Milua25/go-job-application-tracker/internal/repository/sqlconnect"
 	"gorm.io/gorm"
 )
@@ -69,7 +70,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer
 	case errors.Is(err, errUsage):
 		return exitUsage
 	default:
-		fmt.Fprintln(errOut, "error:", job.Printable(err.Error()))
+		fmt.Fprintln(errOut, style.For(errOut).Red("error:"), job.Printable(err.Error()))
 		return exitError
 	}
 }

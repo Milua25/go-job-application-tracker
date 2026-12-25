@@ -15,6 +15,7 @@ import (
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/job"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/settings"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/source"
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/style"
 )
 
 const (
@@ -101,7 +102,7 @@ func add(ctx context.Context, o addOptions, f fetcher, repo job.Repository, in i
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "%s\n%s\n", describe(j), job.Printable(j.URL))
+		fmt.Fprintf(out, "%s\n%s\n", describe(j), style.For(out).Dim(job.Printable(j.URL)))
 		text, err := description(o.file, p)
 		if err != nil {
 			return err
@@ -110,7 +111,7 @@ func add(ctx context.Context, o addOptions, f fetcher, repo job.Repository, in i
 			return err
 		}
 		warnIfShort(out, text)
-		fmt.Fprintf(out, "Saved the description for %s.\n", shortID(j))
+		fmt.Fprintln(out, style.For(out).Green("Saved the description for "+shortID(j)+"."))
 		return nil
 	}
 
@@ -135,7 +136,7 @@ func add(ctx context.Context, o addOptions, f fetcher, repo job.Repository, in i
 		if j != nil {
 			j.Prepare()
 			if j.DescriptionStatus != job.DescriptionFull {
-				fmt.Fprintln(out, "The page only gave part of the description.")
+				fmt.Fprintln(out, style.For(out).Yellow("The page only gave part of the description."))
 				text, err := p.paste()
 				if err != nil {
 					return err
@@ -164,9 +165,9 @@ func add(ctx context.Context, o addOptions, f fetcher, repo job.Repository, in i
 	verb := map[job.SaveResult]string{
 		job.Created: "Added", job.Updated: "Updated", job.Unchanged: "Already saved",
 	}[res]
-	fmt.Fprintf(out, "%s %s  %s\n", verb, shortID(j), describe(j))
+	fmt.Fprintf(out, "%s %s  %s\n", style.For(out).Green(verb), shortID(j), describe(j))
 	if j.PossibleDuplicateOf != nil {
-		fmt.Fprintf(out, "This may be the same job as %s.\n", j.PossibleDuplicateOf.String()[:8])
+		fmt.Fprintln(out, style.For(out).Yellow("This may be the same job as "+j.PossibleDuplicateOf.String()[:8]+"."))
 	}
 	return nil
 }
@@ -238,7 +239,7 @@ func readDescription(r io.Reader) (string, error) {
 
 func warnIfShort(out io.Writer, text string) {
 	if utf8.RuneCountInString(text) < shortDescription {
-		fmt.Fprintln(out, "Note: that description is very short. Check that it is the full text.")
+		fmt.Fprintln(out, style.For(out).Yellow("Note: that description is very short. Check that it is the full text."))
 	}
 }
 

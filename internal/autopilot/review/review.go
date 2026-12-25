@@ -17,6 +17,7 @@ import (
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/llm"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/match"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/resume"
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/style"
 	"github.com/google/uuid"
 )
 
@@ -68,6 +69,8 @@ type Runner struct {
 	EditFile   func(ctx context.Context, path string) error
 	Ask        func(label string) (string, error)
 	Out        io.Writer
+	Color      style.Palette
+	Threshold  int // scores from here up are shown as strong
 }
 
 var errQuit = errors.New("quit")
@@ -82,7 +85,7 @@ func (r *Runner) Run(ctx context.Context, minScore int, includeSkipped bool) err
 		return nil
 	}
 	for i, it := range items {
-		r.say("\n--- Match %d of %d ---", i+1, len(items))
+		r.say("\n%s", r.Color.Dim(fmt.Sprintf("--- Match %d of %d ---", i+1, len(items))))
 		err := r.one(ctx, it)
 		if errors.Is(err, errQuit) {
 			return nil
@@ -96,6 +99,14 @@ func (r *Runner) Run(ctx context.Context, minScore int, includeSkipped bool) err
 }
 
 func (r *Runner) say(format string, args ...any) { fmt.Fprintf(r.Out, format+"\n", args...) }
+
+func (r *Runner) warn(format string, args ...any) {
+	r.say("%s", r.Color.Yellow(fmt.Sprintf(format, args...)))
+}
+
+func (r *Runner) fail(format string, args ...any) {
+	r.say("%s", r.Color.Red(fmt.Sprintf(format, args...)))
+}
 
 // choose repeats the question until the answer is one of the options, so a
 // typing mistake never counts as a decision.
@@ -155,24 +166,25 @@ func (r *Runner) show(it *Item) {
 	if j.IsRemote {
 		title += " (remote)"
 	}
-	r.say("%s\nScore: %d of 100", title, m.Score)
+	r.say("%s\nScore: %s", r.Color.Bold(title), r.Color.Score(fmt.Sprintf("%d of 100", m.Score), m.Score, r.Threshold))
 	switch it.Decision {
 	case Approved:
-		r.say("You approved this earlier but have not confirmed that you applied.")
+		r.warn("You approved this earlier but have not confirmed that you applied.")
 	case Skipped:
-		r.say("You skipped this earlier.")
+		r.warn("You skipped this earlier.")
 	}
 	if m.JobHash != j.ContentHash {
-		r.say("Note: the posting has changed since it was scored.")
+		r.warn("Note: the posting has changed since it was scored.")
 	}
 	if m.ResumeHash != r.ResumeHash {
-		r.say("Note: your master resume has changed since this was scored.")
+		r.warn("Note: your master resume has changed since this was scored.")
 	}
 	if j.PossibleDuplicateOf != nil {
-		r.say("Note: this looks like the same job as %s.", j.PossibleDuplicateOf.String()[:8])
+		r.warn("Note: this looks like the same job as %s.", j.PossibleDuplicateOf.String()[:8])
 	}
 
-	r.list("Reasons", m.Reasons)
+	plain := func(s string) string { return s }
+	r.list("Reasons", m.Reasons, plain)
 	var missing, partial []string
 	for _, q := range m.Requirements {
 		s := q.Text
@@ -186,22 +198,22 @@ func (r *Runner) show(it *Item) {
 			partial = append(partial, s)
 		}
 	}
-	r.list("Missing requirements", missing)
-	r.list("Partly met", partial)
-	r.say("\nResume: %s", resumePath(m))
+	r.list("Missing requirements", missing, r.Color.Yellow)
+	r.list("Partly met", partial, plain)
+	r.say("\nResume: %s", r.Color.Dim(resumePath(m)))
 	if m.ResumeMDPath != "" {
-		r.say("Changes: %s", strings.TrimSuffix(m.ResumeMDPath, ".md")+".changes.md")
+		r.say("Changes: %s", r.Color.Dim(strings.TrimSuffix(m.ResumeMDPath, ".md")+".changes.md"))
 	}
-	r.say("Job: %s\n", job.Printable(j.URL))
+	r.say("Job: %s\n", r.Color.Dim(job.Printable(j.URL)))
 }
 
-func (r *Runner) list(title string, items []string) {
-	r.say("\n%s:", title)
+func (r *Runner) list(title string, items []string, color func(string) string) {
+	r.say("\n%s", r.Color.Bold(title+":"))
 	if len(items) == 0 {
-		r.say("  none")
+		r.say("  %s", r.Color.Dim("none"))
 	}
 	for _, s := range items {
-		r.say("  - %s", job.Printable(s))
+		r.say("  - %s", color(job.Printable(s)))
 	}
 }
 
@@ -233,7 +245,7 @@ func (r *Runner) refreshPDF(ctx context.Context, m *match.Match) {
 
 func (r *Runner) makePDF(ctx context.Context, m *match.Match) {
 	if err := match.MakePDF(ctx, r.Repo, r.RenderPDF, m); err != nil {
-		r.say("Could not update the PDF: %s", job.Printable(err.Error()))
+		r.fail("Could not update the PDF: %s", job.Printable(err.Error()))
 	}
 }
 
@@ -246,14 +258,14 @@ func (r *Runner) edit(ctx context.Context, m *match.Match) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		r.say("The editor reported a problem: %s", job.Printable(err.Error()))
+		r.fail("The editor reported a problem: %s", job.Printable(err.Error()))
 	}
 	// Editors with their own window can return before the user is done.
 	if _, err := r.choose("Type done when you have saved your changes", "done"); err != nil {
 		return err
 	}
 	r.makePDF(ctx, m)
-	r.say("Resume: %s", resumePath(m))
+	r.say("Resume: %s", r.Color.Dim(resumePath(m)))
 	return nil
 }
 
@@ -268,14 +280,14 @@ func (r *Runner) apply(ctx context.Context, it *Item) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		r.say("Could not open the page: %s\nOpen it yourself: %s", job.Printable(err.Error()), job.Printable(url))
+		r.fail("Could not open the page: %s\nOpen it yourself: %s", job.Printable(err.Error()), job.Printable(url))
 	} else {
 		defer page.Close()
 		if err := r.fill(ctx, page, m); err != nil {
 			return err
 		}
 	}
-	r.say("Resume: %s", resumePath(m))
+	r.say("Resume: %s", r.Color.Dim(resumePath(m)))
 	r.say("\nCheck every field, answer the remaining questions and submit the form yourself.")
 
 	answer, err := r.choose("Did you submit it? [y]es, [n]o (keep it for later) or [s]kip this job. Answering closes the window",
@@ -288,7 +300,7 @@ func (r *Runner) apply(ctx context.Context, it *Item) error {
 		if err := r.Repo.RecordApplied(ctx, it.Job, r.UserID, time.Now()); err != nil {
 			return fmt.Errorf("record the application: %w", err)
 		}
-		r.say("Recorded as applied.")
+		r.say("%s", r.Color.Green("Recorded as applied."))
 	case "skip":
 		return r.Repo.SaveDecision(ctx, it.Job.ID, Skipped)
 	}
@@ -301,7 +313,7 @@ func (r *Runner) fill(ctx context.Context, page Page, m *match.Match) error {
 		return ctx.Err()
 	}
 	if err != nil {
-		r.say("Could not fill in the form: %s", job.Printable(err.Error()))
+		r.fail("Could not fill in the form: %s", job.Printable(err.Error()))
 	}
 	if !res.Supported {
 		r.say("The page is open, but this form is not supported, so nothing was filled in.")
@@ -324,7 +336,7 @@ func (r *Runner) fill(ctx context.Context, page Page, m *match.Match) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		r.say("Could not attach it: %s", job.Printable(err.Error()))
+		r.fail("Could not attach it: %s", job.Printable(err.Error()))
 		return nil
 	}
 	r.say("Resume attached. Some sites change other fields after reading it, so check them again.")

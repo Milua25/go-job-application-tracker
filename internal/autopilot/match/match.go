@@ -17,6 +17,7 @@ import (
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/job"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/llm"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/resume"
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/style"
 	"github.com/google/uuid"
 )
 
@@ -70,6 +71,7 @@ type Runner struct {
 	Threshold  int
 	Limit      int
 	Out        io.Writer
+	Color      style.Palette
 }
 
 // Run finishes tailored resumes that an earlier run could not, then scores new
@@ -103,7 +105,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		m, err := r.score(ctx, j)
 		if err == nil {
 			scored++
-			fmt.Fprintf(r.Out, "%3d  %s\n", m.Score, label(j))
+			fmt.Fprintf(r.Out, "%s  %s\n", r.Color.Score(fmt.Sprintf("%3d", m.Score), m.Score, r.Threshold), label(j))
 			if m.Score >= r.Threshold {
 				err = r.prepare(ctx, j, m)
 			}
@@ -116,7 +118,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 
-	fmt.Fprintf(r.Out, "\n%d jobs scored.\n", scored)
+	fmt.Fprintf(r.Out, "\n%s\n", r.Color.Bold(fmt.Sprintf("%d jobs scored.", scored)))
 	if left := total - int64(len(jobs)); left > 0 {
 		fmt.Fprintf(r.Out, "%d more are waiting because of the limit of %d per run.\n", left, r.Limit)
 	}
@@ -125,7 +127,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		return errors.Join(append(errs, err)...)
 	}
 	if needs > 0 {
-		fmt.Fprintf(r.Out, "%d jobs were not scored because they need a full description.\n", needs)
+		fmt.Fprintf(r.Out, "%s\n", r.Color.Yellow(fmt.Sprintf("%d jobs were not scored because they need a full description.", needs)))
 	}
 	return errors.Join(errs...)
 }
@@ -226,7 +228,7 @@ func (r *Runner) prepare(ctx context.Context, j *job.Job, m *Match) error {
 			return err
 		}
 	}
-	fmt.Fprintf(r.Out, "     resume: %s\n", m.ResumePDFPath)
+	fmt.Fprintf(r.Out, "     resume: %s\n", r.Color.Dim(m.ResumePDFPath))
 	return nil
 }
 

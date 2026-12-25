@@ -57,6 +57,8 @@ Git ignores `.env`, `resume/`, `output/` and `bin/`.
 
 Run them from the project folder, or pass `--config /path/to/config.yaml`. Add `-h` to see every option.
 
+Output is colored in a terminal and plain in files and logs. In `match` and `review`, scores at or above `threshold` are green, up to 20 points below are yellow, and the rest are red. Set `NO_COLOR=1` to turn color off.
+
 ### `find`
 
 Searches the configured sources and saves new jobs. Running it again does not create duplicates.

@@ -14,6 +14,7 @@ import (
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/review"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/settings"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/store"
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/style"
 )
 
 func runReview(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) error {
@@ -61,6 +62,7 @@ func runReview(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	r := &review.Runner{
 		Repo: st, UserID: userID, Contact: master.Contact(), ResumeHash: master.Hash,
 		RenderPDF: resume.RenderPDF, EditFile: editFile, Ask: newPrompter(ctx, in, out).line, Out: out,
+		Color: style.For(out), Threshold: s.Match.Threshold,
 		Open: func(ctx context.Context, url string) (review.Page, error) {
 			// Return a plain nil on failure, not a nil *browser.Page.
 			p, err := browser.Open(ctx, url)

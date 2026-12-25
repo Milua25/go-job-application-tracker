@@ -11,6 +11,7 @@ import (
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/job"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/settings"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/source"
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/style"
 )
 
 const maxNeedsListed = 20
@@ -114,6 +115,7 @@ func buildSources(s *settings.Settings) []source.JobSource {
 // find keeps going when a source fails, so one outage does not cost the day's
 // results, and reports the failure at the end.
 func find(ctx context.Context, sources []source.JobSource, q source.Query, filter job.Filter, repo job.Repository, out io.Writer) error {
+	color := style.For(out)
 	var errs []error
 	created := 0
 	for _, src := range sources {
@@ -140,30 +142,31 @@ func find(ctx context.Context, sources []source.JobSource, q source.Query, filte
 			}
 		}
 		created += len(fresh)
-		fmt.Fprintf(out, "%s: %d found, %d not relevant, %d new, %d changed\n",
-			src.Name(), len(found), filtered, len(fresh), updated)
+		fmt.Fprintf(out, "%s %d found, %d not relevant, %d new, %d changed\n",
+			color.Bold(src.Name()+":"), len(found), filtered, len(fresh), updated)
 		for _, j := range fresh {
 			note := ""
 			if j.PossibleDuplicateOf != nil {
-				note = "  [possible duplicate of " + j.PossibleDuplicateOf.String()[:8] + "]"
+				note = "  " + color.Yellow("[possible duplicate of "+j.PossibleDuplicateOf.String()[:8]+"]")
 			}
 			fmt.Fprintf(out, "  %s  %s%s\n", shortID(j), describe(j), note)
 		}
 	}
-	fmt.Fprintf(out, "\n%d new jobs saved.\n", created)
+	fmt.Fprintf(out, "\n%s\n", color.Bold(fmt.Sprintf("%d new jobs saved.", created)))
 
 	needs, err := repo.ListNeedingDescription(ctx)
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
 	if len(needs) > 0 {
-		fmt.Fprintf(out, "\n%d jobs need a full description. Copy it from the page, then run:\n  autopilot add --job <id>\n", len(needs))
+		fmt.Fprintf(out, "\n%s Copy it from the page, then run:\n  autopilot add --job <id>\n",
+			color.Yellow(fmt.Sprintf("%d jobs need a full description.", len(needs))))
 		for i, j := range needs {
 			if i == maxNeedsListed {
 				fmt.Fprintf(out, "  ...and %d more\n", len(needs)-i)
 				break
 			}
-			fmt.Fprintf(out, "  %s  %s\n            %s\n", shortID(j), describe(j), job.Printable(j.URL))
+			fmt.Fprintf(out, "  %s  %s\n            %s\n", shortID(j), describe(j), color.Dim(job.Printable(j.URL)))
 		}
 	}
 	return errors.Join(errs...)

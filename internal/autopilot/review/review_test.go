@@ -171,3 +171,13 @@ func TestManualEditOutsideReviewIsNoticed(t *testing.T) {
 	require.NoError(t, f.run())
 	assert.Equal(t, []string{"old"}, f.rendered)
 }
+
+func TestShow_ColorsOurTextButNotThePostings(t *testing.T) {
+	f := setup(t, "n")
+	f.r.Color, f.r.Threshold = true, 70
+	require.NoError(t, f.run())
+	out := f.out.String()
+	assert.Contains(t, out, "\x1b[32m82 of 100\x1b[0m")
+	assert.Contains(t, out, "- \x1b[33mRust\x1b[0m")
+	assert.NotContains(t, out, "\x1b[2J")
+}

@@ -12,6 +12,7 @@ import (
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/resume"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/settings"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/store"
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/style"
 )
 
 func runMatch(ctx context.Context, args []string, out, errOut io.Writer) error {
@@ -65,7 +66,7 @@ func runMatch(ctx context.Context, args []string, out, errOut io.Writer) error {
 	r := &match.Runner{
 		Repo: st, LLM: client, Master: master, RenderPDF: resume.RenderPDF,
 		OutputDir: s.Match.OutputDir, Preference: preference,
-		Threshold: s.Match.Threshold, Limit: s.Match.MaxJobsPerRun, Out: out,
+		Threshold: s.Match.Threshold, Limit: s.Match.MaxJobsPerRun, Out: out, Color: style.For(out),
 	}
 	err = r.Run(ctx)
 	if u := client.Usage(); u.Input+u.Output > 0 {
