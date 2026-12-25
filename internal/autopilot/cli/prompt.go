@@ -53,7 +53,7 @@ func (p *prompter) line(label string) (string, error) {
 			return "", p.ctx.Err()
 		}
 		if err != nil {
-			return "", errors.New("no input: nothing was saved")
+			return "", errors.New("no more input")
 		}
 	}
 }

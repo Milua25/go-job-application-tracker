@@ -26,6 +26,9 @@ type Settings struct {
 	JSearchAPIKey string          `yaml:"-"`
 
 	AnthropicAPIKey string `yaml:"-"`
+
+	// UserEmail names the account that applications are recorded for.
+	UserEmail string `yaml:"-"`
 }
 
 type Match struct {
@@ -119,6 +122,7 @@ func Load(path string) (*Settings, error) {
 	}
 	s.JSearchAPIKey = strings.TrimSpace(os.Getenv("JSEARCH_API_KEY"))
 	s.AnthropicAPIKey = strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
+	s.UserEmail = strings.TrimSpace(os.Getenv("AUTOPILOT_USER_EMAIL"))
 	return &s, nil
 }
 

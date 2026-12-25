@@ -23,6 +23,7 @@ Commands:
   add <url>             Add a job from its web page
   add --file <job.txt>  Add a job description from a text file
   match                 Score saved jobs and prepare tailored resumes
+  review                Go through the matches and apply, one at a time
 
 Run "autopilot <command> -h" for a command's options.
 `
@@ -52,6 +53,8 @@ func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer
 		err = runAdd(ctx, args[1:], in, out, errOut)
 	case "match":
 		err = runMatch(ctx, args[1:], out, errOut)
+	case "review":
+		err = runReview(ctx, args[1:], in, out, errOut)
 	case "help", "-h", "--help":
 		fmt.Fprint(out, usage)
 		return exitOK

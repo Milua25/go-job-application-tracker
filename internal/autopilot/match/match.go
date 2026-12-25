@@ -44,7 +44,12 @@ type Match struct {
 
 func (Match) TableName() string { return "autopilot_matches" }
 
+type Saver interface {
+	SaveMatch(ctx context.Context, m *Match) error
+}
+
 type Repository interface {
+	Saver
 	// ListUnscored returns up to limit jobs with a full description that have
 	// no match for their current text and this resume, and the total number.
 	ListUnscored(ctx context.Context, resumeHash string, limit int) ([]*job.Job, int64, error)
@@ -52,7 +57,6 @@ type Repository interface {
 	// lack a tailored resume or its PDF.
 	ListIncomplete(ctx context.Context, resumeHash string, threshold int) ([]*Match, error)
 	GetJob(ctx context.Context, id uuid.UUID) (*job.Job, error)
-	SaveMatch(ctx context.Context, m *Match) error
 	CountNeedingDescription(ctx context.Context) (int64, error)
 }
 
@@ -218,33 +222,45 @@ func (r *Runner) prepare(ctx context.Context, j *job.Job, m *Match) error {
 		}
 	}
 	if m.ResumePDFPath == "" {
-		// Read the file back so that edits made by hand are kept.
-		md, err := os.ReadFile(m.ResumeMDPath)
-		if errors.Is(err, os.ErrNotExist) {
-			m.ResumeMDPath = ""
-			if err := r.Repo.SaveMatch(ctx, m); err != nil {
-				return err
-			}
-			return fmt.Errorf("%w: the Markdown file is gone; the next run will create it again", errLocal)
-		}
-		if err != nil {
-			return fmt.Errorf("%w: %w", errLocal, err)
-		}
-		pdf, err := r.RenderPDF(ctx, string(md))
-		if err != nil {
-			return fmt.Errorf("%w: %w", errLocal, err)
-		}
-		path := strings.TrimSuffix(m.ResumeMDPath, ".md") + ".pdf"
-		if err := writeFile(path, pdf); err != nil {
-			return err
-		}
-		m.ResumePDFPath = path
-		if err := r.Repo.SaveMatch(ctx, m); err != nil {
+		if err := MakePDF(ctx, r.Repo, r.RenderPDF, m); err != nil {
 			return err
 		}
 	}
 	fmt.Fprintf(r.Out, "     resume: %s\n", m.ResumePDFPath)
 	return nil
+}
+
+// MakePDF creates the PDF from the Markdown file as it is now, so edits made by
+// hand are kept. If that fails, the match is left without a PDF rather than
+// with an outdated one, and the next match run tries again.
+func MakePDF(ctx context.Context, repo Saver, render func(context.Context, string) ([]byte, error), m *Match) error {
+	if m.ResumePDFPath != "" {
+		m.ResumePDFPath = ""
+		if err := repo.SaveMatch(ctx, m); err != nil {
+			return err
+		}
+	}
+	md, err := os.ReadFile(m.ResumeMDPath)
+	if errors.Is(err, os.ErrNotExist) {
+		m.ResumeMDPath = ""
+		if err := repo.SaveMatch(ctx, m); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: the Markdown file is gone; the next match run will create it again", errLocal)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", errLocal, err)
+	}
+	pdf, err := render(ctx, string(md))
+	if err != nil {
+		return fmt.Errorf("%w: %w", errLocal, err)
+	}
+	path := strings.TrimSuffix(m.ResumeMDPath, ".md") + ".pdf"
+	if err := writeFile(path, pdf); err != nil {
+		return err
+	}
+	m.ResumePDFPath = path
+	return repo.SaveMatch(ctx, m)
 }
 
 func writeFile(path string, b []byte) error {
