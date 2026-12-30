@@ -124,10 +124,11 @@ Shows each match, best score first, and asks what to do:
 | `skip` | Hides the job; `--include-skipped` shows it again |
 | `tailor` | Generates a tailored resume on demand for jobs scored below `threshold` |
 | `edit` | Opens the resume in `$EDITOR` (or nano), then remakes the PDF |
+| `prev` | Goes back to the previous match in the list |
 | `next` | Leaves the job undecided |
 | `quit` | Stops |
 
-`--min-score 70` hides lower scores. `--system-browser` opens all approved jobs directly in your default browser instead of automated Chrome. When you choose `approve` or `browser`, Autopilot asks for an optional application URL: press Enter to use the saved link, or paste a direct ATS link to open, autofill, and record as the application URL.
+`--min-score 70` hides lower scores. `--system-browser` opens all approved jobs directly in your default browser instead of automated Chrome. When you choose `approve` or `browser`, Autopilot asks for an optional application URL: press Enter to use the saved link, paste a direct ATS link to open, autofill, and record as the application URL, or type `back` to cancel and return to the job menu. (You can also choose `b` (`back`) at the below-threshold tailor prompt.)
 
 On Greenhouse, Lever, Ashby (including embedded cross-origin iframes), and common ATS portals (Workday, Workable, SmartRecruiters, Rippling, BambooHR, Recruitee, Breezy, iCIMS), it fills in your name, email, phone, location, links, current company/title, and optional factual yes/no defaults (from `resume/profile.yaml`, which stays local and is never sent to an LLM). Fields that already contain text are kept. When a resume upload field is available and a tailored PDF exists, it attaches the resume automatically. On multi-step portals where the form appears after clicking "Apply" or signing in, type `f` (`fill`) while Chrome is open to fill the current page on demand. For custom open-ended text questions (such as "Why this company?"), type `d` (`draft`) while Chrome is open to scan unanswered fields (skipping salary, EEO, legal, and contact fields), draft resume-grounded answers with your configured LLM, fill them into the page, and print them in the terminal for review before submitting. If a site blocks automated Chrome (for example with Cloudflare), type `b` (`browser`) to close the automated window and reopen the link in your default browser.
 

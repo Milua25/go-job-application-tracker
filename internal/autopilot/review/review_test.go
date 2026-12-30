@@ -381,3 +381,41 @@ func TestApprove_DraftAnswersWhenNoneFound(t *testing.T) {
 	assert.Equal(t, 0, draftCalls)
 	assert.Contains(t, f.out.String(), "No unanswered custom text questions found")
 }
+
+func TestPrev_GoesBackToPreviousMatch(t *testing.T) {
+	f := setup(t, "s", "p", "a", "y", "q")
+	dir := filepath.Dir(f.repo.items[0].Match.ResumeMDPath)
+	j2 := &job.Job{ID: uuid.New(), Title: "Second Role", Company: "Beta", URL: "https://x.test/2", ApplyURL: "https://x.test/2/apply"}
+	m2 := &match.Match{JobID: j2.ID, Score: 75, Reasons: []string{"Second"}, ResumeMDPath: f.repo.items[0].Match.ResumeMDPath, ResumePDFPath: filepath.Join(dir, "r.pdf")}
+	f.repo.items = append(f.repo.items, &review.Item{Match: m2, Job: j2})
+
+	require.NoError(t, f.run())
+	assert.Equal(t, []string{"https://x.test/1/apply"}, f.opened)
+	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
+	assert.Contains(t, f.out.String(), "You skipped this earlier.")
+	_, j2Decided := f.repo.decisions[j2.ID]
+	assert.False(t, j2Decided)
+}
+
+func TestApprove_BackFromURLPromptCancelsWithoutOpening(t *testing.T) {
+	f := setup(t, "a", "s")
+	f.r.AskOptional = func(string) (string, error) { return "back", nil }
+	require.NoError(t, f.run())
+	assert.Empty(t, f.opened)
+	assert.Equal(t, review.Skipped, f.repo.decisions[f.id])
+}
+
+func TestApprove_BackFromBelowThresholdTailorPrompt(t *testing.T) {
+	f := setup(t, "a", "b", "q")
+	f.repo.items[0].Match.ResumeMDPath = ""
+	f.repo.items[0].Match.ResumePDFPath = ""
+	tailorCalls := 0
+	f.r.Tailor = func(context.Context, *job.Job, *match.Match) error {
+		tailorCalls++
+		return nil
+	}
+	require.NoError(t, f.run())
+	assert.Equal(t, 0, tailorCalls)
+	assert.Empty(t, f.opened)
+	assert.Empty(t, f.repo.decisions)
+}

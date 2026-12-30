@@ -85,7 +85,11 @@ type Runner struct {
 	Threshold  int // scores from here up are shown as strong
 }
 
-var errQuit = errors.New("quit")
+var (
+	errQuit = errors.New("quit")
+	errPrev = errors.New("prev")
+	errBack = errors.New("back")
+)
 
 func (r *Runner) Run(ctx context.Context, minScore int, includeSkipped bool) error {
 	items, err := r.Repo.ListForReview(ctx, minScore, includeSkipped)
@@ -96,15 +100,22 @@ func (r *Runner) Run(ctx context.Context, minScore int, includeSkipped bool) err
 		r.say("Nothing to review. Run \"autopilot match\" to score new jobs.")
 		return nil
 	}
-	for i, it := range items {
+	for i := 0; i < len(items); {
 		r.say("\n%s", r.Color.Dim(fmt.Sprintf("--- Match %d of %d ---", i+1, len(items))))
-		err := r.one(ctx, it)
+		err := r.one(ctx, items[i], i > 0)
 		if errors.Is(err, errQuit) {
 			return nil
+		}
+		if errors.Is(err, errPrev) {
+			if i > 0 {
+				i--
+			}
+			continue
 		}
 		if err != nil {
 			return err
 		}
+		i++
 	}
 	r.say("\nThat was the last one.")
 	return nil
@@ -138,44 +149,56 @@ func (r *Runner) choose(label string, options ...string) (string, error) {
 	}
 }
 
-func (r *Runner) one(ctx context.Context, it *Item) error {
+func (r *Runner) one(ctx context.Context, it *Item, canPrev bool) error {
 	r.refreshPDF(ctx, it.Match)
 	r.show(it)
 	for {
 		canBrowser := r.OpenSystem != nil && !r.UseSystemBrowser
-		var prompt string
-		var options []string
-		switch {
-		case it.Match.ResumeMDPath == "" && r.Tailor != nil && canBrowser:
-			prompt = "[a]pprove, [b]rowser, [s]kip, [t]ailor resume, [n]ext (decide later) or [q]uit"
-			options = []string{"approve", "browser", "skip", "tailor", "next", "quit"}
-		case it.Match.ResumeMDPath == "" && r.Tailor != nil:
-			prompt = "[a]pprove, [s]kip, [t]ailor resume, [n]ext (decide later) or [q]uit"
-			options = []string{"approve", "skip", "tailor", "next", "quit"}
-		case canBrowser:
-			prompt = "[a]pprove, [b]rowser, [s]kip, [e]dit resume, [n]ext (decide later) or [q]uit"
-			options = []string{"approve", "browser", "skip", "edit", "next", "quit"}
-		default:
-			prompt = "[a]pprove, [s]kip, [e]dit resume, [n]ext (decide later) or [q]uit"
-			options = []string{"approve", "skip", "edit", "next", "quit"}
+		parts := []string{"[a]pprove"}
+		options := []string{"approve"}
+		if canBrowser {
+			parts = append(parts, "[b]rowser")
+			options = append(options, "browser")
 		}
-		answer, err := r.choose(prompt, options...)
+		parts = append(parts, "[s]kip")
+		options = append(options, "skip")
+		if it.Match.ResumeMDPath == "" && r.Tailor != nil {
+			parts = append(parts, "[t]ailor resume")
+			options = append(options, "tailor")
+		} else {
+			parts = append(parts, "[e]dit resume")
+			options = append(options, "edit")
+		}
+		if canPrev {
+			parts = append(parts, "[p]rev")
+			options = append(options, "prev")
+		}
+		parts = append(parts, "[n]ext (decide later)", "[q]uit")
+		options = append(options, "next", "quit")
+
+		answer, err := r.choose(formatPromptChoices(parts), options...)
 		if err != nil {
 			return err
 		}
 		switch answer {
 		case "approve":
-			if err := r.Repo.SaveDecision(ctx, it.Job.ID, Approved); err != nil {
-				return err
+			err := r.apply(ctx, it, r.UseSystemBrowser)
+			if errors.Is(err, errBack) {
+				continue
 			}
-			return r.apply(ctx, it, r.UseSystemBrowser)
+			return err
 		case "browser":
-			if err := r.Repo.SaveDecision(ctx, it.Job.ID, Approved); err != nil {
+			err := r.apply(ctx, it, true)
+			if errors.Is(err, errBack) {
+				continue
+			}
+			return err
+		case "skip":
+			if err := r.Repo.SaveDecision(ctx, it.Job.ID, Skipped); err != nil {
 				return err
 			}
-			return r.apply(ctx, it, true)
-		case "skip":
-			return r.Repo.SaveDecision(ctx, it.Job.ID, Skipped)
+			it.Decision = Skipped
+			return nil
 		case "tailor":
 			if err := r.tailor(ctx, it); err != nil {
 				return err
@@ -184,6 +207,8 @@ func (r *Runner) one(ctx context.Context, it *Item) error {
 			if err := r.edit(ctx, it.Match); err != nil {
 				return err
 			}
+		case "prev":
+			return errPrev
 		case "next":
 			return nil
 		case "quit":
@@ -205,6 +230,8 @@ func (r *Runner) show(it *Item) {
 	}
 	r.say("%s\nScore: %s", r.Color.Bold(title), r.Color.Score(fmt.Sprintf("%d of 100", m.Score), m.Score, r.Threshold))
 	switch it.Decision {
+	case Applied:
+		r.say("%s", r.Color.Green("You already recorded this as applied."))
 	case Approved:
 		r.warn("You approved this earlier but have not confirmed that you applied.")
 	case Skipped:
@@ -348,9 +375,9 @@ func (r *Runner) resolveApplyURL(it *Item) (string, bool, error) {
 	if saved != "" && saved != it.Job.URL {
 		r.say("Apply link: %s", r.Color.Dim(job.Printable(saved)))
 	}
-	label := "Application URL (Enter to use saved link, or paste a direct URL)"
+	label := `Application URL (Enter to use saved link, paste a direct URL, or type "back")`
 	if saved == "" {
-		label = "Application URL (paste a direct URL, or Enter to skip opening)"
+		label = `Application URL (paste a direct URL, Enter to skip opening, or type "back")`
 	}
 	for {
 		raw, err := r.AskOptional(label)
@@ -361,20 +388,26 @@ func (r *Runner) resolveApplyURL(it *Item) (string, bool, error) {
 		if raw == "" {
 			return saved, false, nil
 		}
+		if strings.EqualFold(raw, "back") {
+			return "", false, errBack
+		}
 		u, parseErr := url.Parse(raw)
 		if parseErr == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
 			return raw, true, nil
 		}
-		r.say("Please paste a full http:// or https:// URL, or press Enter to use the saved link.")
+		r.say(`Please paste a full http:// or https:// URL, press Enter to use the saved link, or type "back".`)
 	}
 }
 
 func (r *Runner) apply(ctx context.Context, it *Item, systemBrowser bool) error {
 	m := it.Match
 	if m.ResumeMDPath == "" && r.Tailor != nil {
-		answer, err := r.choose("No tailored resume yet (scored below threshold). Generate one now? [y]es or [n]o", "yes", "no")
+		answer, err := r.choose("No tailored resume yet (scored below threshold). Generate one now? [y]es, [n]o or [b]ack", "yes", "no", "back")
 		if err != nil {
 			return err
+		}
+		if answer == "back" {
+			return errBack
 		}
 		if answer == "yes" {
 			if err := r.tailor(ctx, it); err != nil {
@@ -386,6 +419,10 @@ func (r *Runner) apply(ctx context.Context, it *Item, systemBrowser bool) error 
 	if err != nil {
 		return err
 	}
+	if err := r.Repo.SaveDecision(ctx, it.Job.ID, Approved); err != nil {
+		return err
+	}
+	it.Decision = Approved
 	var page Page
 	closePage := func() {
 		if page != nil {
@@ -470,9 +507,14 @@ func (r *Runner) apply(ctx context.Context, it *Item, systemBrowser bool) error 
 			if err := r.Repo.RecordApplied(ctx, &appliedJob, r.UserID, time.Now()); err != nil {
 				return fmt.Errorf("record the application: %w", err)
 			}
+			it.Decision = Applied
 			r.say("%s", r.Color.Green("Recorded as applied."))
 		case "skip":
-			return r.Repo.SaveDecision(ctx, it.Job.ID, Skipped)
+			if err := r.Repo.SaveDecision(ctx, it.Job.ID, Skipped); err != nil {
+				return err
+			}
+			it.Decision = Skipped
+			return nil
 		}
 		return nil
 	}

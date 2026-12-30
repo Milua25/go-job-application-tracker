@@ -4,9 +4,9 @@ function ({ values, selectors, yesNo, country }) {
   const labels = {
     "first name": /^first name$/i,
     "last name": /^last name$/i,
-    "full name": /^(full )?name$/i,
-    email: /^email( address)?$/i,
-    phone: /^phone( number)?$/i,
+    "full name": /^(full |your )?name$/i,
+    email: /^(your )?email( address)?$/i,
+    phone: /^(your )?phone( number)?$/i,
     location: /^(current )?(location|city)( \(city\))?$|^where are you (currently )?located\??$/i,
     "current company": /^(current )?(company|employer|organization)( name)?$/i,
     "current title": /^(current )?(job )?title$/i,
@@ -59,6 +59,17 @@ function ({ values, selectors, yesNo, country }) {
     if (wrapping) {
       const t = cleanText(wrapping.textContent);
       if (t) return t;
+    }
+    let node = el.parentElement;
+    for (let depth = 0; depth < 2 && node; depth++, node = node.parentElement) {
+      const tag = node.tagName;
+      if (tag !== "DIV" && tag !== "SECTION" && tag !== "LI") continue;
+      if (node.querySelectorAll('input:not([type="hidden"])').length !== 1) continue;
+      const lbl = node.querySelector('label, [data-testid*="label"]');
+      if (lbl) {
+        const t = cleanText(lbl.textContent);
+        if (t) return t;
+      }
     }
     return "";
   };

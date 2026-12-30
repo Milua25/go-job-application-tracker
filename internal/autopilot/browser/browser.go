@@ -50,7 +50,7 @@ type Question struct {
 type form struct {
 	ready  string            // selector that shows the form has loaded
 	fields map[string]string // field name to selector
-	resume string            // selector of the resume upload
+	resume []string          // priority-ordered selectors for the resume upload
 }
 
 var (
@@ -63,7 +63,7 @@ var (
 			"phone":      "#phone",
 			"location":   "#candidate-location, #job_application_location",
 		},
-		resume: `input[type="file"]#resume, #resume input[type="file"]`,
+		resume: []string{`input[type="file"]#resume`, `#resume input[type="file"]`},
 	}
 	lever = form{
 		ready: `input[name="email"]`,
@@ -77,7 +77,7 @@ var (
 			"GitHub":          `input[name="urls[GitHub]"], input[name="urls[Github]"]`,
 			"website":         `input[name="urls[Portfolio]"], input[name="urls[Other Website]"], input[name="urls[Other]"]`,
 		},
-		resume: "#resume-upload-input",
+		resume: []string{`#resume-upload-input`},
 	}
 	ashby = form{
 		ready: "#_systemfield_email",
@@ -87,41 +87,83 @@ var (
 			"phone":     "#_systemfield_phone",
 			"location":  "#_systemfield_location",
 		},
-		resume: `#_systemfield_resume, input[type="file"][name="_systemfield_resume"]`,
+		resume: []string{`#_systemfield_resume`, `input[type="file"][name="_systemfield_resume"]`},
+	}
+	recruitee = form{
+		ready: `input[name="candidate[email]"], input[data-testid="candidate-email"], input[name="email"], input[type="email"], input[name="candidate[cv]"], input[type="file"]`,
+		fields: map[string]string{
+			"first name":      `input[name="candidate[first_name]"], input[name="first_name"], input[name="firstName"], input[autocomplete="given-name"]`,
+			"last name":       `input[name="candidate[last_name]"], input[name="last_name"], input[name="lastName"], input[autocomplete="family-name"]`,
+			"full name":       `input[name="candidate[name]"], input[data-testid="candidate-name"], input[name="name"], input[autocomplete="name"]`,
+			"email":           `input[name="candidate[email]"], input[data-testid="candidate-email"], input[name="email"], input[type="email"], input[autocomplete="email"]`,
+			"phone":           `input[name="candidate[phone]"], input[data-testid="candidate-phone"], input[name="phone"], input[type="tel"], input[autocomplete="tel"]`,
+			"location":        `input[name="candidate[location]"], input[name="location"], input[name="city"], input[autocomplete="address-level2"]`,
+			"current company": `input[name="candidate[company]"], input[name="company"], input[autocomplete="organization"]`,
+			"LinkedIn":        `input[name="candidate[links][linkedin]"], input[name*="linkedin" i]`,
+			"GitHub":          `input[name="candidate[links][github]"], input[name*="github" i]`,
+			"website":         `input[name="candidate[links][website]"], input[name="candidate[links][portfolio]"]`,
+		},
+		resume: []string{
+			`input[type="file"][name="candidate[cv]"]`,
+			`input[type="file"][name*="cv" i]`,
+			`input[type="file"][name*="resume" i]`,
+			`input[type="file"][accept*="pdf" i]`,
+			`input[type="file"]:not([accept*="image" i]):not([name*="photo" i]):not([name*="avatar" i])`,
+			`input[type="file"]`,
+		},
 	}
 	genericATS = form{
 		ready: `input[type="email"], input[autocomplete="email"], input[name*="email" i], input[type="file"]`,
 		fields: map[string]string{
-			"first name":      `input[autocomplete="given-name"], input[name="firstName"], input[name="first_name"], input[data-automation-id*="legalNameSection_firstName"]`,
-			"last name":       `input[autocomplete="family-name"], input[name="lastName"], input[name="last_name"], input[data-automation-id*="legalNameSection_lastName"]`,
-			"full name":       `input[autocomplete="name"], input[name="fullName"], input[name="full_name"], input[name="name"]`,
-			"email":           `input[type="email"], input[autocomplete="email"], input[name="email"]`,
-			"phone":           `input[type="tel"], input[autocomplete="tel"], input[name="phone"], input[name="phoneNumber"]`,
-			"location":        `input[autocomplete="address-level2"], input[name="location"], input[name="city"], input[id*="location" i], input[name*="location" i]`,
-			"current company": `input[autocomplete="organization"], input[name="company"], input[name="org"]`,
+			"first name":      `input[name="candidate[first_name]"], input[id="candidate_first_name"], input[name="first-name"], input[autocomplete="given-name"], input[name="firstName"], input[name="first_name"], input[data-automation-id*="legalNameSection_firstName"]`,
+			"last name":       `input[name="candidate[last_name]"], input[id="candidate_last_name"], input[name="last-name"], input[autocomplete="family-name"], input[name="lastName"], input[name="last_name"], input[data-automation-id*="legalNameSection_lastName"]`,
+			"full name":       `input[name="candidate[name]"], input[id="candidate_name"], input[name="full-name"], input[autocomplete="name"], input[name="fullName"], input[name="full_name"], input[name="name"]`,
+			"email":           `input[name="candidate[email]"], input[id="candidate_email"], input[type="email"], input[autocomplete="email"], input[name="email"]`,
+			"phone":           `input[name="candidate[phone]"], input[id="candidate_phone"], input[type="tel"], input[autocomplete="tel"], input[name="phone"], input[name="phoneNumber"]`,
+			"location":        `input[name="candidate[location]"], input[autocomplete="address-level2"], input[name="location"], input[name="city"], input[id*="location" i], input[name*="location" i]`,
+			"current company": `input[name="candidate[company]"], input[autocomplete="organization"], input[name="company"], input[name="org"]`,
+			"LinkedIn":        `input[name*="linkedin" i], input[id*="linkedin" i]`,
+			"GitHub":          `input[name*="github" i], input[id*="github" i]`,
+			"website":         `input[name*="website" i], input[name*="portfolio" i]`,
 		},
-		resume: `input[type="file"][accept*="pdf" i], input[type="file"][name*="resume" i], input[type="file"][id*="resume" i], input[type="file"][data-automation-id="file-upload-input-ref"], input[type="file"]`,
+		resume: []string{
+			`input[type="file"][name="candidate[cv]"]`,
+			`input[type="file"][name*="resume" i]`,
+			`input[type="file"][id*="resume" i]`,
+			`input[type="file"][name*="cv" i]`,
+			`input[type="file"][data-automation-id="file-upload-input-ref"]`,
+			`input[type="file"][accept*="pdf" i]`,
+			`input[type="file"]:not([accept*="image" i]):not([name*="photo" i]):not([name*="avatar" i])`,
+			`input[type="file"]`,
+		},
 	}
 	forms = map[string]form{
-		"boards.greenhouse.io":     greenhouse,
-		"job-boards.greenhouse.io": greenhouse,
-		"boards.eu.greenhouse.io":  greenhouse,
+		"boards.greenhouse.io":        greenhouse,
+		"job-boards.greenhouse.io":    greenhouse,
+		"boards.eu.greenhouse.io":     greenhouse,
 		"job-boards.eu.greenhouse.io": greenhouse,
-		"jobs.lever.co":            lever,
-		"jobs.eu.lever.co":         lever,
-		"jobs.ashbyhq.com":         ashby,
-		"apply.workable.com":       genericATS,
-		"jobs.smartrecruiters.com": genericATS,
-		"ats.rippling.com":         genericATS,
+		"jobs.lever.co":               lever,
+		"jobs.eu.lever.co":            lever,
+		"jobs.ashbyhq.com":            ashby,
+		"apply.workable.com":          genericATS,
+		"jobs.smartrecruiters.com":    genericATS,
+		"ats.rippling.com":            genericATS,
 	}
 	formSuffixes = []string{
 		".myworkdayjobs.com",
 		".myworkdaysite.com",
 		".bamboohr.com",
 		".applytojob.com",
-		".recruitee.com",
 		".breezy.hr",
 		".icims.com",
+		".pinpointhq.com",
+		".teamtailor.com",
+		".jazz.co",
+		".jobvite.com",
+		".dayforcehcm.com",
+		".successfactors.com",
+		".successfactors.eu",
+		".taleo.net",
 	}
 )
 
@@ -129,6 +171,9 @@ func defaultFormFor(host string) (form, bool) {
 	host = strings.ToLower(host)
 	if f, ok := forms[host]; ok {
 		return f, true
+	}
+	if strings.HasSuffix(host, ".recruitee.com") {
+		return recruitee, true
 	}
 	for _, sfx := range formSuffixes {
 		if strings.HasSuffix(host, sfx) {
@@ -227,12 +272,80 @@ func applicationURL(link string) (string, error) {
 	if suffix != "" && len(strings.Split(strings.Trim(u.Path, "/"), "/")) == 2 {
 		u = u.JoinPath(suffix)
 	}
+	if strings.HasSuffix(strings.ToLower(u.Host), ".recruitee.com") {
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) == 2 && parts[0] == "o" && parts[1] != "" {
+			u = u.JoinPath("c", "new")
+		}
+	}
+	if strings.HasSuffix(strings.ToLower(u.Host), ".teamtailor.com") {
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) == 2 && parts[0] == "jobs" && parts[1] != "" {
+			u = u.JoinPath("applications", "new")
+		}
+	}
 	return u.String(), nil
 }
 
 // embedHintSelector matches DOM markers left by official Greenhouse, Lever and
 // Ashby embeds so async iframes are waited for while unsupported sites fail fast.
 const embedHintSelector = `iframe[src*="greenhouse.io"], iframe[src*="lever.co"], iframe[src*="ashbyhq.com"], #grnhse_app, #grnhse_iframe, script[src*="greenhouse.io"], script[src*="ashbyhq.com"]`
+
+const (
+	recruiteeDOMSelector = `script[src*="recruitee"], link[href*="recruitee"], meta[content*="recruitee" i], input[name="candidate[email]"], input[name="candidate[name]"], input[name="candidate[cv]"], [data-testid="candidate-name"], [data-testid="candidate-email"]`
+	customATSDOMSelector = `script[src*="teamtailor"], link[href*="teamtailor"], meta[content*="teamtailor" i], script[src*="pinpointhq"], link[href*="pinpointhq"], script[src*="workable.com"], link[href*="workable.com"], script[src*="applytojob.com"], script[src*="resumatorapi.com"], script[src*="breezy.hr"], script[src*="bamboohr.com"], script[src*="smartrecruiters.com"], script[src*="rippling.com"]`
+)
+
+func isRecruiteeURL(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	if strings.HasSuffix(strings.ToLower(u.Host), ".recruitee.com") {
+		return true
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) == 4 && parts[0] == "o" && parts[1] != "" && parts[2] == "c" && parts[3] == "new" {
+		return true
+	}
+	if len(parts) == 6 && parts[0] == "l" && parts[1] != "" && parts[2] == "o" && parts[3] != "" && parts[4] == "c" && parts[5] == "new" {
+		return true
+	}
+	return false
+}
+
+func isTeamtailorApplicationURL(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) == 4 && parts[0] == "jobs" && parts[1] != "" && parts[2] == "applications" && parts[3] == "new" {
+		return true
+	}
+	if len(parts) == 5 && parts[0] != "" && parts[1] == "jobs" && parts[2] != "" && parts[3] == "applications" && parts[4] == "new" {
+		return true
+	}
+	return false
+}
+
+func (p *Page) detectCustomDomainATS(ctx context.Context, u *url.URL) (form, bool, error) {
+	if isRecruiteeURL(u) {
+		return recruitee, true, nil
+	}
+	if isTeamtailorApplicationURL(u) {
+		return genericATS, true, nil
+	}
+	if ok, err := exists(ctx, recruiteeDOMSelector); err != nil {
+		return form{}, false, err
+	} else if ok {
+		return recruitee, true, nil
+	}
+	if ok, err := exists(ctx, customATSDOMSelector); err != nil {
+		return form{}, false, err
+	} else if ok {
+		return genericATS, true, nil
+	}
+	return form{}, false, nil
+}
 
 func noop() {}
 
@@ -270,6 +383,9 @@ func (p *Page) resolveForm(ctx context.Context) (context.Context, func(), form, 
 	}
 	if targetCtx, detach, f, ok, err := p.findIframeForm(ctx); ok || err != nil {
 		return targetCtx, detach, f, ok, err
+	}
+	if f, ok, err := p.detectCustomDomainATS(ctx, u); ok || err != nil {
+		return p.ctx, noop, f, ok, err
 	}
 	if !p.hasEmbedHint(ctx, u) {
 		return nil, noop, form{}, false, nil
@@ -474,8 +590,12 @@ func (p *Page) fillForm(targetCtx context.Context, f form, c resume.Contact) (Re
 			return res, err
 		}
 	}
-	res.CanAttach, err = exists(ctx, f.resume)
-	return res, err
+	sel, err := findResumeSelector(ctx, f.resume)
+	if err != nil {
+		return res, err
+	}
+	res.CanAttach = sel != ""
+	return res, nil
 }
 
 // AttachResume puts the file into the form's resume field.
@@ -500,7 +620,27 @@ func (p *Page) AttachResume(_ context.Context, path string) error {
 	}
 	ctx, cancel := context.WithTimeout(targetCtx, formTimeout)
 	defer cancel()
-	return chromedp.Do(ctx, chromedp.SetUploadFiles(chromedp.CSS(f.resume), []string{path}))
+	sel, err := findResumeSelector(ctx, f.resume)
+	if err != nil {
+		return err
+	}
+	if sel == "" {
+		return errors.New("no resume upload field was found on the page")
+	}
+	return chromedp.Do(ctx, chromedp.SetUploadFiles(chromedp.CSS(sel), []string{path}))
+}
+
+func findResumeSelector(ctx context.Context, selectors []string) (string, error) {
+	for _, sel := range selectors {
+		ok, err := exists(ctx, sel)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return sel, nil
+		}
+	}
+	return "", nil
 }
 
 func exists(ctx context.Context, selector string) (bool, error) {

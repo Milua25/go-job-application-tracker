@@ -145,9 +145,13 @@ func TestApplicationURL(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://jobs.lever.co/acme/123":               "https://jobs.lever.co/acme/123/apply",
 		"https://jobs.lever.co/acme/123/apply":         "https://jobs.lever.co/acme/123/apply",
-		"https://jobs.ashbyhq.com/acme/123?utm=x":      "https://jobs.ashbyhq.com/acme/123/application?utm=x",
-		"https://job-boards.greenhouse.io/acme/jobs/1": "https://job-boards.greenhouse.io/acme/jobs/1",
-		"javascript:alert(1)":                          "",
+		"https://jobs.ashbyhq.com/acme/123?utm=x":                           "https://jobs.ashbyhq.com/acme/123/application?utm=x",
+		"https://job-boards.greenhouse.io/acme/jobs/1":                      "https://job-boards.greenhouse.io/acme/jobs/1",
+		"https://acme.recruitee.com/o/sre":                                                   "https://acme.recruitee.com/o/sre/c/new",
+		"https://jobs.hightechgenesis.com/o/senior-azure-devops-engineer/c/new":              "https://jobs.hightechgenesis.com/o/senior-azure-devops-engineer/c/new",
+		"https://virtasant.teamtailor.com/jobs/8494496-senior-staff-platform-engineer":       "https://virtasant.teamtailor.com/jobs/8494496-senior-staff-platform-engineer/applications/new",
+		"https://virtasant.teamtailor.com/jobs/8494496-senior-staff-platform-engineer/applications/new": "https://virtasant.teamtailor.com/jobs/8494496-senior-staff-platform-engineer/applications/new",
+		"javascript:alert(1)":                                                                "",
 		"file:///etc/passwd":                           "",
 		"":                                             "",
 	} {
@@ -233,13 +237,49 @@ func TestDefaultFormFor(t *testing.T) {
 		"acme.recruitee.com",
 		"acme.breezy.hr",
 		"careers-acme.icims.com",
+		"acme.pinpointhq.com",
+		"acme.teamtailor.com",
+		"acme.jazz.co",
+		"jobs.jobvite.com",
 	} {
-		_, ok := defaultFormFor(host)
+		f, ok := defaultFormFor(host)
 		assert.True(t, ok, host)
+		if host == "acme.recruitee.com" {
+			assert.Equal(t, recruitee.fields, f.fields)
+		}
 	}
 	for _, host := range []string{"evil.example", "jobs.lever.co.evil.example", "www.okta.com"} {
 		_, ok := defaultFormFor(host)
 		assert.False(t, ok, host)
+	}
+}
+
+func TestIsRecruiteeURL(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]bool{
+		"https://jobs.hightechgenesis.com/o/senior-azure-devops-engineer/c/new":      true,
+		"https://jobs.hightechgenesis.com/l/en/o/senior-azure-devops-engineer/c/new": true,
+		"https://acme.recruitee.com/o/sre":                                           true,
+		"https://careers.example.com/jobs/123":                                       false,
+		"https://evil.example/":                                                      false,
+	} {
+		u, err := url.Parse(raw)
+		require.NoError(t, err)
+		assert.Equal(t, want, isRecruiteeURL(u), raw)
+	}
+}
+
+func TestIsTeamtailorApplicationURL(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]bool{
+		"https://careers.example.com/jobs/8494496-senior-staff-platform-engineer/applications/new":    true,
+		"https://careers.example.com/en/jobs/8494496-senior-staff-platform-engineer/applications/new": true,
+		"https://careers.example.com/jobs/8494496-senior-staff-platform-engineer":                     false,
+		"https://evil.example/":                                                                       false,
+	} {
+		u, err := url.Parse(raw)
+		require.NoError(t, err)
+		assert.Equal(t, want, isTeamtailorApplicationURL(u), raw)
 	}
 }
 
