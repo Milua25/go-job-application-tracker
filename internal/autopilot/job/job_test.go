@@ -39,8 +39,69 @@ func TestPrepare_Fingerprint(t *testing.T) {
 		return j.Fingerprint
 	}
 	assert.Equal(t, fp("Acme Inc.", "Sr. DevOps Engineer"), fp("ACME", "Senior DevOps  Engineer"))
+	assert.Equal(t, fp("Acme", "Senior DevOps Engineer - Remote"), fp("Acme", "Senior DevOps Engineer"))
+	assert.Equal(t, fp("Acme", "Senior DevOps Engineer (Hybrid)"), fp("Acme", "Senior DevOps Engineer"))
+	assert.Equal(t, fp("Acme", "Senior DevOps Engineer - On-Site"), fp("Acme", "Senior DevOps Engineer"))
 	assert.NotEqual(t, fp("Acme", "Senior DevOps Engineer"), fp("Acme", "Staff DevOps Engineer"))
 	assert.Empty(t, fp("", "Senior DevOps Engineer"), "an unknown company must not link unrelated jobs")
+}
+
+func TestNormalizeLocationKey(t *testing.T) {
+	assert.Equal(t, "toronto", job.NormalizeLocationKey("Toronto, ON"))
+	assert.Equal(t, "toronto", job.NormalizeLocationKey("Toronto, ON, Ontario, Canada"))
+	assert.Equal(t, "waterloo", job.NormalizeLocationKey("Waterloo, ON (+2 others)"))
+	assert.Equal(t, "ottawa", job.NormalizeLocationKey("Ottawa, Ontario, Canada (remote)"))
+	assert.NotEqual(t, job.NormalizeLocationKey("Toronto, ON"), job.NormalizeLocationKey("Ottawa, ON"))
+}
+
+func TestNormalizeApplyURL(t *testing.T) {
+	assert.Equal(t,
+		"https://boards.greenhouse.io/acme/jobs/123",
+		job.NormalizeApplyURL("HTTPS://Boards.Greenhouse.io/acme/jobs/123/?utm_source=jsearch&gh_src=abc#apply"),
+	)
+	assert.Equal(t, "", job.NormalizeApplyURL("not a url"))
+}
+
+func TestIsDuplicateOf(t *testing.T) {
+	base := &job.Job{
+		Source: "jsearch", ExternalID: "1", Title: "Senior DevOps Engineer", Company: "Acme Inc.",
+		Location: "Toronto, ON", ApplyURL: "https://boards.greenhouse.io/acme/jobs/123?utm_source=a",
+		Description: long,
+	}
+	base.Prepare()
+
+	// Same source, different location formatting -> duplicate.
+	locVariant := &job.Job{
+		Source: "jsearch", ExternalID: "2", Title: "Senior DevOps Engineer - Remote", Company: "Acme",
+		Location: "Toronto, ON, Ontario, Canada", Description: "short",
+	}
+	locVariant.Prepare()
+	assert.True(t, job.IsDuplicateOf(locVariant, base))
+
+	// Same source, genuinely different city -> not duplicate.
+	otherCity := &job.Job{
+		Source: "jsearch", ExternalID: "3", Title: "Senior DevOps Engineer", Company: "Acme",
+		Location: "Ottawa, ON", Description: "different text",
+	}
+	otherCity.Prepare()
+	assert.False(t, job.IsDuplicateOf(otherCity, base))
+
+	// Tweaked title, same normalized apply URL -> duplicate.
+	sameURL := &job.Job{
+		Source: "jsearch", ExternalID: "4", Title: "Cloud Infrastructure Lead", Company: "Acme",
+		Location: "Ottawa, ON", ApplyURL: "https://boards.greenhouse.io/acme/jobs/123/?ref=board",
+		Description: "short",
+	}
+	sameURL.Prepare()
+	assert.True(t, job.IsDuplicateOf(sameURL, base))
+
+	// Tweaked title, identical full description -> duplicate.
+	sameDesc := &job.Job{
+		Source: "jsearch", ExternalID: "5", Title: "Principal SRE", Company: "Acme Inc.",
+		Location: "Vancouver, BC", Description: long,
+	}
+	sameDesc.Prepare()
+	assert.True(t, job.IsDuplicateOf(sameDesc, base))
 }
 
 func TestPrepare_RemovesTextPostgresRejects(t *testing.T) {

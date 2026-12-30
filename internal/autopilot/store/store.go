@@ -78,23 +78,57 @@ func (s *JobStore) Save(ctx context.Context, j *job.Job) (job.SaveResult, error)
 	return result, err
 }
 
-// findDuplicate returns the oldest job that looks like the same posting. Within
-// one source, the same title at the same company is often several openings, so
-// there the location has to match as well.
+// findDuplicate returns the oldest job that looks like the same posting by
+// fingerprint (with normalized location within one source), normalized apply
+// URL, or identical full description.
 func findDuplicate(tx *gorm.DB, j *job.Job) (*uuid.UUID, error) {
-	if j.Fingerprint == "" {
-		return nil, nil
+	if j.Fingerprint != "" {
+		var rows []job.Job
+		err := tx.Where("fingerprint = ? AND NOT (source = ? AND external_id = ?) AND possible_duplicate_of IS NULL",
+			j.Fingerprint, j.Source, j.ExternalID).
+			Order("created_at, id").Limit(50).Find(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			if job.IsDuplicateOf(j, &rows[i]) {
+				id := rows[i].ID
+				return &id, nil
+			}
+		}
 	}
-	var ids []uuid.UUID
-	err := tx.Model(&job.Job{}).
-		Where("fingerprint = ? AND NOT (source = ? AND external_id = ?)", j.Fingerprint, j.Source, j.ExternalID).
-		Where("source <> ? OR lower(location) = lower(?)", j.Source, j.Location).
-		Where("possible_duplicate_of IS NULL").
-		Order("created_at, id").Limit(1).Pluck("id", &ids).Error
-	if err != nil || len(ids) == 0 {
-		return nil, err
+	if norm := job.NormalizeApplyURL(j.ApplyURL); norm != "" {
+		base, _, _ := strings.Cut(norm, "?")
+		var rows []job.Job
+		err := tx.Where("apply_url ILIKE ? AND NOT (source = ? AND external_id = ?) AND possible_duplicate_of IS NULL",
+			base+"%", j.Source, j.ExternalID).
+			Order("created_at, id").Limit(50).Find(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			if job.IsDuplicateOf(j, &rows[i]) {
+				id := rows[i].ID
+				return &id, nil
+			}
+		}
 	}
-	return &ids[0], nil
+	if j.DescriptionStatus == job.DescriptionFull && j.Description != "" {
+		var rows []job.Job
+		err := tx.Where("description_status = ? AND description = ? AND NOT (source = ? AND external_id = ?) AND possible_duplicate_of IS NULL",
+			job.DescriptionFull, j.Description, j.Source, j.ExternalID).
+			Order("created_at, id").Limit(50).Find(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			if job.IsDuplicateOf(j, &rows[i]) {
+				id := rows[i].ID
+				return &id, nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 var idPrefix = regexp.MustCompile(`^[0-9a-f-]{4,36}$`)
@@ -144,4 +178,43 @@ func (s *JobStore) ListNeedingDescription(ctx context.Context) ([]*job.Job, erro
 		Where("description_status = ? AND possible_duplicate_of IS NULL", job.DescriptionNeeds).
 		Order("created_at DESC").Find(&jobs).Error
 	return jobs, err
+}
+
+// ListAll returns all saved jobs ordered oldest first.
+func (s *JobStore) ListAll(ctx context.Context) ([]*job.Job, error) {
+	var jobs []*job.Job
+	err := s.db.WithContext(ctx).Order("created_at ASC, id ASC").Find(&jobs).Error
+	return jobs, err
+}
+
+// ListPrunable returns jobs eligible to be re-checked against the current
+// filter. Applied jobs are never returned, and manually added jobs (url/file)
+// are skipped unless includeManual is true.
+func (s *JobStore) ListPrunable(ctx context.Context, includeManual bool) ([]*job.Job, error) {
+	q := s.db.WithContext(ctx).Model(&job.Job{})
+	if !includeManual {
+		q = q.Where("source NOT IN ('url', 'file')")
+	}
+	if s.db.WithContext(ctx).Migrator().HasTable("autopilot_reviews") {
+		q = q.Where(`NOT EXISTS (SELECT 1 FROM autopilot_reviews r
+			WHERE r.job_id = autopilot_jobs.id AND r.decision = 'applied')`)
+	}
+	var jobs []*job.Job
+	err := q.Order("created_at DESC, id").Find(&jobs).Error
+	return jobs, err
+}
+
+// DeleteJobs removes the given jobs, always protecting any job recorded as
+// applied in autopilot_reviews.
+func (s *JobStore) DeleteJobs(ctx context.Context, ids []uuid.UUID) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	q := s.db.WithContext(ctx).Where("id IN ?", ids)
+	if s.db.WithContext(ctx).Migrator().HasTable("autopilot_reviews") {
+		q = q.Where(`NOT EXISTS (SELECT 1 FROM autopilot_reviews r
+			WHERE r.job_id = autopilot_jobs.id AND r.decision = 'applied')`)
+	}
+	res := q.Delete(&job.Job{})
+	return res.RowsAffected, res.Error
 }

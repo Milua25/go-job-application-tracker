@@ -6,11 +6,18 @@ import (
 )
 
 // Contact holds the details used to fill in application forms. They come from
-// the resume header and stay on this computer until a form is filled.
+// the resume header (optionally merged with resume/profile.yaml) and stay on
+// this computer until a form is filled.
 type Contact struct {
 	FullName, FirstName, LastName string
 	Email, Phone                  string
 	LinkedIn, GitHub, Website     string
+
+	Location, City, Province, Country         string
+	CurrentCompany, CurrentTitle              string
+	YearsExperience, NoticePeriod             string
+	WorkAuthCanada, WorkAuthUS                string
+	RequiresSponsorship                       string
 }
 
 var (

@@ -25,6 +25,7 @@ type Settings struct {
 	DB            config.DbConfig `yaml:"-"`
 	JSearchAPIKey string          `yaml:"-"`
 
+	OpenAIAPIKey    string `yaml:"-"`
 	AnthropicAPIKey string `yaml:"-"`
 
 	// UserEmail names the account that applications are recorded for.
@@ -33,7 +34,9 @@ type Settings struct {
 
 type Match struct {
 	Resume        string `yaml:"resume"`
+	Profile       string `yaml:"profile"`
 	OutputDir     string `yaml:"output_dir"`
+	Provider      string `yaml:"provider"`
 	Model         string `yaml:"model"`
 	Effort        string `yaml:"effort"`
 	Threshold     int    `yaml:"threshold"`
@@ -86,13 +89,28 @@ func Load(path string) (*Settings, error) {
 	}
 
 	s := Settings{Match: Match{
-		Resume: "resume/master.md", OutputDir: "output", Model: "claude-opus-5-6",
+		Resume: "resume/master.md", Profile: "resume/profile.yaml", OutputDir: "output",
 		Effort: "medium", Threshold: 70, MaxJobsPerRun: 20,
 	}}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&s); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	s.Match.Provider = strings.ToLower(strings.TrimSpace(s.Match.Provider))
+	if s.Match.Provider == "" {
+		if strings.HasPrefix(strings.ToLower(s.Match.Model), "claude-") {
+			s.Match.Provider = "anthropic"
+		} else {
+			s.Match.Provider = "openai"
+		}
+	}
+	if s.Match.Model == "" {
+		if s.Match.Provider == "anthropic" {
+			s.Match.Model = "claude-opus-5-6"
+		} else {
+			s.Match.Model = "gpt-5.2-codex"
+		}
 	}
 	if err := s.validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -103,8 +121,8 @@ func Load(path string) (*Settings, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range []*string{&s.Match.Resume, &s.Match.OutputDir} {
-		if !filepath.IsAbs(*p) {
+	for _, p := range []*string{&s.Match.Resume, &s.Match.Profile, &s.Match.OutputDir} {
+		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(dir, *p)
 		}
 	}
@@ -121,6 +139,7 @@ func Load(path string) (*Settings, error) {
 		DefaultTimeoutDuration: 60,
 	}
 	s.JSearchAPIKey = strings.TrimSpace(os.Getenv("JSEARCH_API_KEY"))
+	s.OpenAIAPIKey = strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
 	s.AnthropicAPIKey = strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
 	s.UserEmail = strings.TrimSpace(os.Getenv("AUTOPILOT_USER_EMAIL"))
 	return &s, nil
@@ -131,8 +150,17 @@ func (s *Settings) validate() error {
 	if m.Resume == "" || m.OutputDir == "" || m.Model == "" {
 		return errors.New("match.resume, match.output_dir and match.model cannot be empty")
 	}
-	if !slices.Contains([]string{"low", "medium", "high", "xhigh", "max"}, m.Effort) {
-		return errors.New("match.effort must be low, medium, high, xhigh or max")
+	switch m.Provider {
+	case "openai":
+		if !slices.Contains([]string{"", "none", "minimal", "low", "medium", "high", "xhigh"}, m.Effort) {
+			return errors.New("match.effort for openai must be none, minimal, low, medium, high or xhigh")
+		}
+	case "anthropic":
+		if !slices.Contains([]string{"low", "medium", "high", "xhigh", "max"}, m.Effort) {
+			return errors.New("match.effort for anthropic must be low, medium, high, xhigh or max")
+		}
+	default:
+		return errors.New("match.provider must be openai or anthropic")
 	}
 	if m.Threshold < 0 || m.Threshold > 100 {
 		return errors.New("match.threshold must be between 0 and 100")

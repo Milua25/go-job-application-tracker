@@ -44,3 +44,47 @@ func TestScore(t *testing.T) {
 	assert.Equal(t, "\x1b[31m49\x1b[0m", p.Score("49", 49, 70))
 	assert.Equal(t, "70", style.Palette(false).Score("70", 70, 70))
 }
+
+func TestTruncate(t *testing.T) {
+	assert.Equal(t, "short", style.Truncate("short", 10))
+	assert.Equal(t, "hello...", style.Truncate("hello world", 8))
+	assert.Equal(t, "ab", style.Truncate("abcdef", 2))
+	assert.Equal(t, "a…cdef", style.Truncate("a…cdef", 6))
+	assert.Equal(t, "a…...", style.Truncate("a…cdef", 5))
+}
+
+func TestTable_RenderPlainAndColored(t *testing.T) {
+	var plain bytes.Buffer
+	style.NewTable([]style.Column{
+		{Header: "SCORE", Right: true},
+		{Header: "TITLE"},
+		{Header: "NOTE"},
+	}, false).Render(&plain, [][]string{
+		{"80", "SRE", "ok"},
+		{"7", "Platform Engineer", "longer"},
+	})
+	expected := "" +
+		"SCORE  TITLE              NOTE\n" +
+		"-----  -----------------  ------\n" +
+		"   80  SRE                ok\n" +
+		"    7  Platform Engineer  longer\n"
+	assert.Equal(t, expected, plain.String())
+
+	var colored bytes.Buffer
+	p := style.Palette(true)
+	style.NewTable([]style.Column{
+		{Header: "SCORE", Right: true},
+		{Header: "TITLE"},
+	}, p).Render(&colored, [][]string{
+		{p.Green("80"), "SRE"},
+		{p.Red("7"), "Platform"},
+	})
+	lines := bytes.Split(bytes.TrimSuffix(colored.Bytes(), []byte("\n")), []byte("\n"))
+	require.Len(t, lines, 4)
+	assert.Equal(t, "   \x1b[32m80\x1b[0m  SRE", string(lines[2]))
+	assert.Equal(t, "    \x1b[31m7\x1b[0m  Platform", string(lines[3]))
+
+	var empty bytes.Buffer
+	style.NewTable([]style.Column{{Header: "ID"}}, false).Render(&empty, nil)
+	assert.Empty(t, empty.String())
+}

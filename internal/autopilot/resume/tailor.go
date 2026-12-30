@@ -93,6 +93,47 @@ func (m *Master) Apply(edits []Edit, unmet []string) (*Tailored, error) {
 		return nil, errors.New("the model selected no resume content")
 	}
 
+	// Never drop core sections (summary, education, certifications, skills) or
+	// leave a work-history role empty, even if the model omitted them.
+	topSection := func(i int) string {
+		cur := i
+		for cur >= 0 {
+			b := m.blocks[cur]
+			if b.kind == heading && b.level == 2 {
+				return strings.ToLower(strings.TrimSpace(strings.TrimLeft(b.text, "# ")))
+			}
+			cur = b.parent
+		}
+		return ""
+	}
+	for i := range m.blocks {
+		if isProtectedSection(topSection(i)) {
+			include(i)
+		}
+	}
+	for i, b := range m.blocks {
+		if b.kind != heading || b.level < 3 || !isExperienceSection(topSection(i)) {
+			continue
+		}
+		include(i)
+		hasBullet := false
+		firstBullet := -1
+		for j, c := range m.blocks {
+			if c.parent == i && c.kind == bullet {
+				if firstBullet < 0 {
+					firstBullet = j
+				}
+				if used[j] {
+					hasBullet = true
+					break
+				}
+			}
+		}
+		if !hasBullet && firstBullet >= 0 {
+			include(firstBullet)
+		}
+	}
+
 	// Roles and degrees stay in the master's order, so the history stays chronological.
 	for p, c := range children {
 		if p >= 0 {
@@ -152,6 +193,17 @@ func (m *Master) Apply(edits []Edit, unmet []string) (*Tailored, error) {
 	}
 	write(-1)
 	return &Tailored{Markdown: out.String(), Changes: changes}, nil
+}
+
+func isProtectedSection(sec string) bool {
+	return strings.Contains(sec, "summary") ||
+		strings.Contains(sec, "education") ||
+		strings.Contains(sec, "certification") ||
+		strings.Contains(sec, "skill")
+}
+
+func isExperienceSection(sec string) bool {
+	return strings.Contains(sec, "experience") || strings.Contains(sec, "work")
 }
 
 func title(s string) string {

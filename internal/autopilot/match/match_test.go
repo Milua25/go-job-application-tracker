@@ -110,10 +110,15 @@ func setup(t *testing.T, f *fakeLLM, titles ...string) (*match.Runner, *memRepo,
 
 func TestRun(t *testing.T) {
 	f := &fakeLLM{scores: map[string]int{"Good": 80, "Poor": 30}}
-	r, repo, _ := setup(t, f, "Good", "Poor")
+	r, repo, out := setup(t, f, "Good", "Poor")
 	require.NoError(t, r.Run(context.Background()))
 	assert.Equal(t, 2, f.scored)
 	assert.Equal(t, 1, f.tails, "only good matches are tailored")
+	for _, h := range []string{"SCORE", "ID", "TITLE", "COMPANY", "RESUME"} {
+		assert.Contains(t, out.String(), h)
+	}
+	assert.Contains(t, out.String(), "Good")
+	assert.Contains(t, out.String(), "Poor")
 	for _, s := range f.sent {
 		assert.NotContains(t, s, "Jordan")
 		assert.NotContains(t, s, "jordan@example.com")
@@ -134,7 +139,9 @@ func TestRun(t *testing.T) {
 	report, err := os.ReadFile(strings.TrimSuffix(good.ResumeMDPath, ".md") + ".changes.md")
 	require.NoError(t, err)
 	assert.Contains(t, string(report), "rust")
-	assert.Equal(t, r.OutputDir, filepath.Dir(good.ResumeMDPath), "a company name cannot change the folder")
+	assert.Equal(t, r.OutputDir, filepath.Dir(filepath.Dir(good.ResumeMDPath)), "a company name cannot change the folder")
+	assert.Equal(t, "Jordan_Example_Good_Resume.md", filepath.Base(good.ResumeMDPath))
+	assert.Equal(t, "Jordan_Example_Good_Resume.pdf", filepath.Base(good.ResumePDFPath))
 	info, err := os.Stat(good.ResumePDFPath)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
@@ -163,9 +170,10 @@ func TestRun_OneBadJobDoesNotStopTheRest(t *testing.T) {
 
 func TestRun_StopsWhenTheAPIFails(t *testing.T) {
 	f := &fakeLLM{err: map[string]error{"First": errors.New("401")}}
-	r, _, _ := setup(t, f, "First", "Second")
+	r, _, out := setup(t, f, "First", "Second")
 	assert.Error(t, r.Run(context.Background()))
 	assert.Equal(t, 1, f.scored)
+	assert.NotContains(t, out.String(), "SCORE", "no table header should print when no jobs were scored")
 }
 
 func TestRun_RetriesOnlyThePDFAndKeepsManualEdits(t *testing.T) {
@@ -191,4 +199,20 @@ func TestRun_SkipsOversizedDescriptions(t *testing.T) {
 	repo.jobs[0].Description = strings.Repeat("x", 70_000)
 	assert.ErrorIs(t, r.Run(context.Background()), llm.ErrJob)
 	assert.Zero(t, f.scored)
+}
+
+func TestRun_CleansResumeFilename(t *testing.T) {
+	f := &fakeLLM{scores: map[string]int{"Lead SRE": 85, "Lead, Software": 85}}
+	r, repo, _ := setup(t, f, "Lead SRE — Platform (Remote)", "Lead, Software Development, DevOps")
+	require.NoError(t, r.Run(context.Background()))
+	require.Len(t, repo.matches, 2)
+	var bases []string
+	for _, m := range repo.matches {
+		bases = append(bases, filepath.Base(m.ResumePDFPath))
+		assert.Equal(t, r.OutputDir, filepath.Dir(filepath.Dir(m.ResumePDFPath)))
+	}
+	assert.ElementsMatch(t, []string{
+		"Jordan_Example_Lead_SRE_Resume.pdf",
+		"Jordan_Example_Lead_Software_Development_DevOps_Resume.pdf",
+	}, bases)
 }

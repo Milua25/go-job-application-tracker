@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -104,11 +106,13 @@ func descriptionStatus(d string, manual bool) DescriptionStatus {
 
 var (
 	nonAlnum      = regexp.MustCompile(`[^\p{L}\p{N}+#]+`)
+	parenSuffix   = regexp.MustCompile(`\([^)]*\)`)
 	legalSuffixes = map[string]bool{
 		"inc": true, "ltd": true, "limited": true, "llc": true, "corp": true,
 		"corporation": true, "co": true, "company": true, "ulc": true, "incorporated": true,
 	}
-	titleAliases = map[string]string{"sr": "senior", "jr": "junior"}
+	titleAliases  = map[string]string{"sr": "senior", "jr": "junior"}
+	workModeWords = map[string]bool{"remote": true, "hybrid": true, "onsite": true}
 )
 
 // fingerprint identifies a likely-identical job across sources. It leaves out
@@ -126,10 +130,84 @@ func fingerprint(company, title string) string {
 			t[i] = full
 		}
 	}
+	// Strip trailing work-mode words (e.g. "Senior DevOps Engineer - Remote").
+	for len(t) > 1 {
+		last := t[len(t)-1]
+		if workModeWords[last] {
+			t = t[:len(t)-1]
+			continue
+		}
+		if len(t) > 2 && t[len(t)-2] == "on" && last == "site" {
+			t = t[:len(t)-2]
+			continue
+		}
+		break
+	}
 	if len(c) == 0 || len(t) == 0 {
 		return ""
 	}
 	return hash(strings.Join(c, " "), strings.Join(t, " "))
+}
+
+// NormalizeLocationKey reduces a location string to its primary city/region key
+// so formatting variants like "Toronto, ON" and "Toronto, ON, Ontario, Canada"
+// compare equal.
+func NormalizeLocationKey(loc string) string {
+	s := strings.ToLower(parenSuffix.ReplaceAllString(loc, " "))
+	primary, _, _ := strings.Cut(s, ",")
+	return strings.Join(strings.Fields(primary), " ")
+}
+
+// NormalizeApplyURL strips fragments and common tracking query parameters so
+// reposts pointing to the same application page compare equal.
+func NormalizeApplyURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return ""
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.Fragment = ""
+	q := u.Query()
+	for k := range q {
+		l := strings.ToLower(k)
+		if strings.HasPrefix(l, "utm_") || l == "gclid" || l == "fbclid" ||
+			l == "gh_src" || l == "lever-source" || l == "ref" || l == "src" ||
+			l == "source" || l == "trk" {
+			q.Del(k)
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// IsDuplicateOf reports whether candidate represents the same posting as existing.
+func IsDuplicateOf(candidate, existing *Job) bool {
+	if candidate == nil || existing == nil {
+		return false
+	}
+	if candidate.Source == existing.Source && candidate.ExternalID == existing.ExternalID && candidate.ExternalID != "" {
+		return false
+	}
+	if candidate.Fingerprint != "" && candidate.Fingerprint == existing.Fingerprint {
+		if candidate.Source != existing.Source ||
+			NormalizeLocationKey(candidate.Location) == NormalizeLocationKey(existing.Location) {
+			return true
+		}
+	}
+	if cu := NormalizeApplyURL(candidate.ApplyURL); cu != "" && cu == NormalizeApplyURL(existing.ApplyURL) {
+		return true
+	}
+	if candidate.DescriptionStatus == DescriptionFull && existing.DescriptionStatus == DescriptionFull &&
+		candidate.Description != "" && candidate.Description == existing.Description &&
+		utf8.RuneCountInString(candidate.Description) >= minFullDescription {
+		if candidate.Company == "" || existing.Company == "" ||
+			strings.EqualFold(strings.TrimSpace(candidate.Company), strings.TrimSpace(existing.Company)) {
+			return true
+		}
+	}
+	return false
 }
 
 func words(s string) []string {

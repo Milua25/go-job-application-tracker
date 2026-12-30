@@ -45,11 +45,16 @@ type fakePage struct {
 	res      browser.Result
 	attached string
 	closed   bool
+	refills  int
 }
 
 func (p *fakePage) Fill(context.Context, resume.Contact) (browser.Result, error) { return p.res, nil }
-func (p *fakePage) AttachResume(_ context.Context, path string) error            { p.attached = path; return nil }
-func (p *fakePage) Close()                                                       { p.closed = true }
+func (p *fakePage) FillCurrent(context.Context, resume.Contact) (browser.Result, error) {
+	p.refills++
+	return p.res, nil
+}
+func (p *fakePage) AttachResume(_ context.Context, path string) error { p.attached = path; return nil }
+func (p *fakePage) Close()                                            { p.closed = true }
 
 type fixture struct {
 	r        *review.Runner
@@ -98,7 +103,7 @@ func setup(t *testing.T, answers ...string) *fixture {
 func (f *fixture) run() error { return f.r.Run(context.Background(), 0, false) }
 
 func TestApprove_RecordsOnlyAfterConfirmation(t *testing.T) {
-	f := setup(t, "a", "yes", "y")
+	f := setup(t, "a", "y")
 	require.NoError(t, f.run())
 	assert.Equal(t, []string{"https://x.test/1/apply"}, f.opened)
 	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
@@ -112,16 +117,16 @@ func TestApprove_RecordsOnlyAfterConfirmation(t *testing.T) {
 }
 
 func TestApprove_NotSubmittedStaysApproved(t *testing.T) {
-	f := setup(t, "a", "n", "maybe", "n")
+	f := setup(t, "a", "maybe", "n")
 	require.NoError(t, f.run())
 	assert.Empty(t, f.repo.applied)
-	assert.Empty(t, f.page.attached)
+	assert.Contains(t, f.page.attached, "r.pdf")
 	assert.Equal(t, review.Approved, f.repo.decisions[f.id])
 	assert.Contains(t, f.out.String(), "Please type one of")
 }
 
 func TestApprove_LostInputRecordsNothing(t *testing.T) {
-	f := setup(t, "a", "n")
+	f := setup(t, "a")
 	assert.ErrorIs(t, f.run(), io.EOF)
 	assert.Empty(t, f.repo.applied)
 	assert.True(t, f.page.closed)
@@ -180,4 +185,54 @@ func TestShow_ColorsOurTextButNotThePostings(t *testing.T) {
 	assert.Contains(t, out, "\x1b[32m82 of 100\x1b[0m")
 	assert.Contains(t, out, "- \x1b[33mRust\x1b[0m")
 	assert.NotContains(t, out, "\x1b[2J")
+}
+
+func TestApprove_FillCurrentOnDemand(t *testing.T) {
+	f := setup(t, "a", "f", "y")
+	require.NoError(t, f.run())
+	assert.Equal(t, 1, f.page.refills)
+	assert.Contains(t, f.page.attached, "r.pdf")
+	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
+	assert.True(t, f.page.closed)
+}
+
+func TestApprove_TailorsOnDemandWhenBelowThreshold(t *testing.T) {
+	// Approve flow: prompt asks to generate -> yes -> auto-attaches newly generated PDF.
+	f := setup(t, "a", "y", "y")
+	f.repo.items[0].Match.ResumeMDPath = ""
+	f.repo.items[0].Match.ResumePDFPath = ""
+	tailorCalls := 0
+	dir := t.TempDir()
+	md := filepath.Join(dir, "tailored.md")
+	pdf := filepath.Join(dir, "tailored.pdf")
+	f.r.Tailor = func(_ context.Context, _ *job.Job, m *match.Match) error {
+		tailorCalls++
+		require.NoError(t, os.WriteFile(md, []byte("tailored"), 0o600))
+		require.NoError(t, os.WriteFile(pdf, []byte("%PDF"), 0o600))
+		m.ResumeMDPath = md
+		m.ResumePDFPath = pdf
+		return nil
+	}
+	require.NoError(t, f.run())
+	assert.Equal(t, 1, tailorCalls)
+	assert.Equal(t, pdf, f.page.attached)
+	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
+
+	// Menu flow: [t]ailor generates the resume, then [e]dit becomes available.
+	f = setup(t, "t", "e", "done", "q")
+	f.repo.items[0].Match.ResumeMDPath = ""
+	f.repo.items[0].Match.ResumePDFPath = ""
+	tailorCalls = 0
+	f.r.Tailor = func(_ context.Context, _ *job.Job, m *match.Match) error {
+		tailorCalls++
+		require.NoError(t, os.WriteFile(md, []byte("tailored"), 0o600))
+		require.NoError(t, os.WriteFile(pdf, []byte("%PDF"), 0o600))
+		m.ResumeMDPath = md
+		m.ResumePDFPath = pdf
+		return nil
+	}
+	require.NoError(t, f.run())
+	assert.Equal(t, 1, tailorCalls)
+	assert.Equal(t, []string{"edited"}, f.rendered)
+	assert.Empty(t, f.opened)
 }

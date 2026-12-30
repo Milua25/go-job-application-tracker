@@ -124,7 +124,7 @@ func find(ctx context.Context, sources []source.JobSource, q source.Query, filte
 			errs = append(errs, fmt.Errorf("%s: %w", src.Name(), err))
 		}
 		var fresh []*job.Job
-		updated, filtered := 0, 0
+		updated, filtered, duplicates := 0, 0, 0
 		for _, j := range found {
 			if !filter.Match(j) {
 				filtered++
@@ -136,20 +136,40 @@ func find(ctx context.Context, sources []source.JobSource, q source.Query, filte
 			}
 			switch res {
 			case job.Created:
-				fresh = append(fresh, j)
+				if j.PossibleDuplicateOf != nil {
+					duplicates++
+				} else {
+					fresh = append(fresh, j)
+				}
 			case job.Updated:
 				updated++
 			}
 		}
 		created += len(fresh)
-		fmt.Fprintf(out, "%s %d found, %d not relevant, %d new, %d changed\n",
-			color.Bold(src.Name()+":"), len(found), filtered, len(fresh), updated)
-		for _, j := range fresh {
-			note := ""
-			if j.PossibleDuplicateOf != nil {
-				note = "  " + color.Yellow("[possible duplicate of "+j.PossibleDuplicateOf.String()[:8]+"]")
+		if duplicates > 0 {
+			fmt.Fprintf(out, "%s %d found, %d not relevant, %d duplicate, %d new, %d changed\n",
+				color.Bold(src.Name()+":"), len(found), filtered, duplicates, len(fresh), updated)
+		} else {
+			fmt.Fprintf(out, "%s %d found, %d not relevant, %d new, %d changed\n",
+				color.Bold(src.Name()+":"), len(found), filtered, len(fresh), updated)
+		}
+		if len(fresh) > 0 {
+			cols := []style.Column{
+				{Header: "ID"},
+				{Header: "TITLE", MaxWidth: 50},
+				{Header: "COMPANY", MaxWidth: 28},
+				{Header: "LOCATION", MaxWidth: 34},
 			}
-			fmt.Fprintf(out, "  %s  %s%s\n", shortID(j), describe(j), note)
+			rows := make([][]string, 0, len(fresh))
+			for _, j := range fresh {
+				rows = append(rows, []string{
+					shortID(j),
+					style.Truncate(job.Printable(j.Title), 50),
+					style.Truncate(job.Printable(j.Company), 28),
+					style.Truncate(formatLocation(j), 34),
+				})
+			}
+			style.NewTable(cols, color).Render(out, rows)
 		}
 	}
 	fmt.Fprintf(out, "\n%s\n", color.Bold(fmt.Sprintf("%d new jobs saved.", created)))
@@ -161,15 +181,40 @@ func find(ctx context.Context, sources []source.JobSource, q source.Query, filte
 	if len(needs) > 0 {
 		fmt.Fprintf(out, "\n%s Copy it from the page, then run:\n  autopilot add --job <id>\n",
 			color.Yellow(fmt.Sprintf("%d jobs need a full description.", len(needs))))
-		for i, j := range needs {
-			if i == maxNeedsListed {
-				fmt.Fprintf(out, "  ...and %d more\n", len(needs)-i)
-				break
-			}
-			fmt.Fprintf(out, "  %s  %s\n            %s\n", shortID(j), describe(j), color.Dim(job.Printable(j.URL)))
+		shown := min(len(needs), maxNeedsListed)
+		rows := make([][]string, 0, shown)
+		for _, j := range needs[:shown] {
+			rows = append(rows, []string{
+				shortID(j),
+				style.Truncate(job.Printable(j.Title), 45),
+				style.Truncate(job.Printable(j.Company), 24),
+				style.Truncate(formatLocation(j), 28),
+				color.Dim(job.Printable(j.URL)),
+			})
+		}
+		style.NewTable([]style.Column{
+			{Header: "ID"},
+			{Header: "TITLE", MaxWidth: 45},
+			{Header: "COMPANY", MaxWidth: 24},
+			{Header: "LOCATION", MaxWidth: 28},
+			{Header: "URL"},
+		}, color).Render(out, rows)
+		if len(needs) > maxNeedsListed {
+			fmt.Fprintf(out, "  ...and %d more\n", len(needs)-maxNeedsListed)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func formatLocation(j *job.Job) string {
+	loc := job.Printable(j.Location)
+	if !j.IsRemote {
+		return loc
+	}
+	if loc == "" {
+		return "Remote"
+	}
+	return loc + " (remote)"
 }
 
 func parseError(err error) error {

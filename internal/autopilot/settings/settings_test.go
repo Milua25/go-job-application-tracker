@@ -27,14 +27,55 @@ func TestLoad_ShippedConfigIsValid(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ca", s.Sources.JSearch.Country)
 	assert.Contains(t, s.Filter.LocationAny, "ON", "ON must stay a string, not a YAML boolean")
+	assert.Equal(t, "openai", s.Match.Provider)
+	assert.NotEmpty(t, s.Match.Model)
 }
 
 func TestLoad_ReadsEnvNextToConfig(t *testing.T) {
 	os.Unsetenv("JSEARCH_API_KEY")
-	t.Cleanup(func() { os.Unsetenv("JSEARCH_API_KEY") })
-	s, err := settings.Load(write(t, "search: {roles: [a]}", "JSEARCH_API_KEY=k\n"))
+	os.Unsetenv("OPENAI_API_KEY")
+	t.Cleanup(func() {
+		os.Unsetenv("JSEARCH_API_KEY")
+		os.Unsetenv("OPENAI_API_KEY")
+	})
+	s, err := settings.Load(write(t, "search: {roles: [a]}", "JSEARCH_API_KEY=k\nOPENAI_API_KEY=sk-test\n"))
 	require.NoError(t, err)
 	assert.Equal(t, "k", s.JSearchAPIKey)
+	assert.Equal(t, "sk-test", s.OpenAIAPIKey)
+}
+
+func TestLoad_ProviderAndModelDefaults(t *testing.T) {
+	s, err := settings.Load(write(t, "search: {roles: [a]}", ""))
+	require.NoError(t, err)
+	assert.Equal(t, "openai", s.Match.Provider)
+	assert.Equal(t, "gpt-5.2-codex", s.Match.Model)
+
+	s, err = settings.Load(write(t, "match: {model: claude-sonnet-5-6}", ""))
+	require.NoError(t, err)
+	assert.Equal(t, "anthropic", s.Match.Provider)
+	assert.Equal(t, "claude-sonnet-5-6", s.Match.Model)
+
+	s, err = settings.Load(write(t, "match: {provider: anthropic}", ""))
+	require.NoError(t, err)
+	assert.Equal(t, "anthropic", s.Match.Provider)
+	assert.Equal(t, "claude-opus-5-6", s.Match.Model)
+}
+
+func TestLoad_EffortValidationPerProvider(t *testing.T) {
+	_, err := settings.Load(write(t, "match: {provider: openai, effort: max}", ""))
+	assert.ErrorContains(t, err, "match.effort for openai")
+
+	_, err = settings.Load(write(t, "match: {provider: openai, effort: xhigh}", ""))
+	assert.NoError(t, err)
+
+	_, err = settings.Load(write(t, "match: {provider: anthropic, effort: none}", ""))
+	assert.ErrorContains(t, err, "match.effort for anthropic")
+
+	_, err = settings.Load(write(t, "match: {provider: anthropic, effort: max}", ""))
+	assert.NoError(t, err)
+
+	_, err = settings.Load(write(t, "match: {provider: gemini}", ""))
+	assert.ErrorContains(t, err, "match.provider")
 }
 
 func TestLoad_DoesNotLeakABadEnvFile(t *testing.T) {

@@ -41,8 +41,9 @@ func runMatch(ctx context.Context, args []string, out, errOut io.Writer) error {
 		fmt.Fprint(out, "This is all that is sent from your resume. Nothing was sent now.\n\n"+master.ForLLM())
 		return nil
 	}
-	if s.AnthropicAPIKey == "" {
-		return errors.New("ANTHROPIC_API_KEY is not set")
+	client, err := buildLLM(s)
+	if err != nil {
+		return err
 	}
 	if *limit > 0 {
 		s.Match.MaxJobsPerRun = *limit
@@ -58,14 +59,9 @@ func runMatch(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return errMigrate
 	}
 
-	client := llm.NewClaude(s.AnthropicAPIKey, s.Match.Model, s.Match.Effort)
-	preference := s.Search.Location
-	if s.Search.IncludeRemote {
-		preference += ", or remote from there"
-	}
 	r := &match.Runner{
 		Repo: st, LLM: client, Master: master, RenderPDF: resume.RenderPDF,
-		OutputDir: s.Match.OutputDir, Preference: preference,
+		OutputDir: s.Match.OutputDir, Preference: locationPreference(s),
 		Threshold: s.Match.Threshold, Limit: s.Match.MaxJobsPerRun, Out: out, Color: style.For(out),
 	}
 	err = r.Run(ctx)
@@ -73,4 +69,29 @@ func runMatch(ctx context.Context, args []string, out, errOut io.Writer) error {
 		fmt.Fprintf(out, "Tokens used: %d in, %d cache write, %d cache read, %d out.\n", u.Input, u.CacheWrite, u.CacheRead, u.Output)
 	}
 	return err
+}
+
+func locationPreference(s *settings.Settings) string {
+	preference := s.Search.Location
+	if s.Search.IncludeRemote {
+		preference += ", or remote from there"
+	}
+	return preference
+}
+
+func buildLLM(s *settings.Settings) (llm.Client, error) {
+	switch s.Match.Provider {
+	case "openai":
+		if s.OpenAIAPIKey == "" {
+			return nil, errors.New("OPENAI_API_KEY is not set")
+		}
+		return llm.NewOpenAI(s.OpenAIAPIKey, s.Match.Model, s.Match.Effort), nil
+	case "anthropic":
+		if s.AnthropicAPIKey == "" {
+			return nil, errors.New("ANTHROPIC_API_KEY is not set")
+		}
+		return llm.NewClaude(s.AnthropicAPIKey, s.Match.Model, s.Match.Effort), nil
+	default:
+		return nil, fmt.Errorf("unknown match.provider %q", s.Match.Provider)
+	}
 }

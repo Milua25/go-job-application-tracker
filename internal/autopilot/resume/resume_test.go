@@ -93,10 +93,12 @@ Toronto, ON | (416) 555-0142 | jordan@example.com | linkedin.com/in/jordan-examp
 ## Skills
 
 - Kubernetes, AWS, Ansible, Python
+- Public speaking
 
 ## Certifications
 
 - Contact jordan@example.com or +1 416-555-0142 for proof
+- Certified Kubernetes Administrator, 2022
 
 ## Experience
 
@@ -113,6 +115,10 @@ Northwind Systems, Toronto | Jan 2021 - Present
 Contoso Ltd | 2016 - 2020
 
 - Maintained Linux servers and Ansible playbooks
+
+## Summary
+
+Platform engineer who keeps production systems reliable.
 `
 	assert.Equal(t, want, got.Markdown)
 
@@ -120,7 +126,7 @@ Contoso Ltd | 2016 - 2020
 	for _, c := range got.Changes {
 		count[c.Type]++
 	}
-	assert.Equal(t, map[string]int{"reworded": 1, "reordered": 2, "removed": 5}, count, "%+v", got.Changes)
+	assert.Equal(t, map[string]int{"reworded": 1, "reordered": 3, "removed": 2}, count, "%+v", got.Changes)
 }
 
 func TestApply_BlocksInventedFacts(t *testing.T) {
@@ -167,6 +173,63 @@ func TestApply_NothingSelected(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestApply_ProtectsEducationCertsSkillsAndRoleBullets(t *testing.T) {
+	src := `# Ayo Ademilua
+
+Cambridge, ON | ayo@example.com
+
+## PROFESSIONAL SUMMARY
+
+Senior SRE.
+
+## CERTIFICATIONS
+
+- CKA
+- AZ-305
+
+## TECHNICAL SKILLS
+
+- **Cloud:** AWS, Azure
+- **Security:** IAM, Vault
+
+## WORK EXPERIENCE
+
+### Senior SRE | OpenText
+
+*Waterloo, ON | Feb 2022 – Present*
+
+- Built EKS platform.
+
+### System Analyst | DTM Solutions
+
+*Aug 2016 – Jul 2018*
+
+- Managed backups.
+- Supported users.
+
+## EDUCATION
+
+- M.Eng. Mechanical Engineering | December 2019
+`
+	m, err := Parse(src)
+	require.NoError(t, err)
+	// Model selects only CKA, Cloud skills, and the OpenText bullet.
+	got, err := m.Apply([]Edit{
+		{ID: id(t, m, "CKA")},
+		{ID: id(t, m, "AWS, Azure")},
+		{ID: id(t, m, "Built EKS")},
+	}, nil)
+	require.NoError(t, err)
+	assert.Contains(t, got.Markdown, "Senior SRE.")
+	assert.Contains(t, got.Markdown, "- CKA")
+	assert.Contains(t, got.Markdown, "- AZ-305")
+	assert.Contains(t, got.Markdown, "- **Security:** IAM, Vault")
+	assert.Contains(t, got.Markdown, "### System Analyst | DTM Solutions")
+	assert.Contains(t, got.Markdown, "- Managed backups.")
+	assert.Contains(t, got.Markdown, "## EDUCATION")
+	assert.Contains(t, got.Markdown, "- M.Eng. Mechanical Engineering | December 2019")
+}
+
 func TestApply_UnchangedWhenEverythingIsKept(t *testing.T) {
 	m := master(t)
 	var all []Edit
@@ -188,4 +251,56 @@ func TestRenderPDF(t *testing.T) {
 	pdf, err := RenderPDF(context.Background(), "# Name\n\n## Skills\n\n- Go & more\n")
 	require.NoError(t, err)
 	assert.True(t, bytes.HasPrefix(pdf, []byte("%PDF-")))
+}
+
+func TestRenderHTML_ExecutiveLayout(t *testing.T) {
+	md := `# Ayo Ademilua
+
+Cambridge, ON | ayo@example.com
+
+## CERTIFICATIONS
+
+- [CKA](https://example.com/cka)
+- [CKAD](https://example.com/ckad)
+
+## TECHNICAL SKILLS
+
+- **Cloud:** AWS, Azure
+
+## WORK EXPERIENCE
+
+### Senior SRE / Platform Engineer | OpenText
+
+*Waterloo, ON | Feb 2022 – Present*
+
+- Built EKS platforms.
+
+### System Analyst | DTM Solutions
+
+*Aug 2016 – Jul 2018*
+
+- Managed backups.
+
+## EDUCATION
+
+- **M.Eng. Mechanical Engineering**, University of Windsor, Ontario, Canada | December 2019
+`
+	htmlOut, err := renderHTML(md)
+	require.NoError(t, err)
+
+	assert.Contains(t, htmlOut, `<header class="resume-header">`)
+	assert.Contains(t, htmlOut, `<p class="contact">`)
+	assert.Contains(t, htmlOut, `<ul class="inline-list">`)
+	assert.Contains(t, htmlOut, `<a href="https://example.com/cka">CKA</a>`)
+	assert.Contains(t, htmlOut, `<ul class="plain-list">`)
+	assert.Contains(t, htmlOut, `<div class="role-header"><span class="role-left"><strong>Senior SRE / Platform Engineer</strong> <span class="sep">|</span> OpenText, Waterloo, ON</span><span class="role-date">Feb 2022 – Present</span></div>`)
+	assert.Contains(t, htmlOut, `<div class="role-header"><span class="role-left"><strong>System Analyst</strong> <span class="sep">|</span> DTM Solutions</span><span class="role-date">Aug 2016 – Jul 2018</span></div>`)
+	assert.Contains(t, htmlOut, `<ul class="edu-list">`)
+	assert.Contains(t, htmlOut, `<span class="role-date">December 2019</span>`)
+	assert.NotContains(t, htmlOut, `DTM Solutions,`)
+
+	withHeadline, err := renderHTML("# Ayo Ademilua\n\nSenior SRE\n\nCambridge, ON | ayo@example.com\n\n## SUMMARY\n\nHi\n")
+	require.NoError(t, err)
+	assert.Contains(t, withHeadline, `<p class="headline">Senior SRE</p>`)
+	assert.Contains(t, withHeadline, `<p class="contact">Cambridge, ON | ayo@example.com</p>`)
 }

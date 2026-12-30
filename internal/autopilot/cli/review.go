@@ -10,6 +10,9 @@ import (
 	"os/exec"
 
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/browser"
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/job"
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/llm"
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/match"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/resume"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/review"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/settings"
@@ -42,6 +45,10 @@ func runReview(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	if err != nil {
 		return err
 	}
+	profile, err := resume.LoadProfile(s.Match.Profile)
+	if err != nil {
+		return err
+	}
 	db, closeDB, err := openDB(s)
 	if err != nil {
 		return err
@@ -59,9 +66,26 @@ func runReview(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		return err
 	}
 
+	var llmClient llm.Client
+	tailor := func(ctx context.Context, j *job.Job, m *match.Match) error {
+		if llmClient == nil {
+			c, err := buildLLM(s)
+			if err != nil {
+				return err
+			}
+			llmClient = c
+		}
+		mr := &match.Runner{
+			Repo: st, LLM: llmClient, Master: master, RenderPDF: resume.RenderPDF,
+			OutputDir: s.Match.OutputDir, Preference: locationPreference(s),
+			Threshold: s.Match.Threshold, Out: out, Color: style.For(out),
+		}
+		return mr.Prepare(ctx, j, m)
+	}
+
 	r := &review.Runner{
-		Repo: st, UserID: userID, Contact: master.Contact(), ResumeHash: master.Hash,
-		RenderPDF: resume.RenderPDF, EditFile: editFile, Ask: newPrompter(ctx, in, out).line, Out: out,
+		Repo: st, UserID: userID, Contact: master.Contact().MergeProfile(profile), ResumeHash: master.Hash,
+		RenderPDF: resume.RenderPDF, EditFile: editFile, Tailor: tailor, Ask: newPrompter(ctx, in, out).line, Out: out,
 		Color: style.For(out), Threshold: s.Match.Threshold,
 		Open: func(ctx context.Context, url string) (review.Page, error) {
 			// Return a plain nil on failure, not a nil *browser.Page.

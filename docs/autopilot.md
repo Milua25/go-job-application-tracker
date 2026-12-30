@@ -12,7 +12,8 @@ You need Go, Docker and Google Chrome.
    |---|---|
    | `DB_*` | every command |
    | `JSEARCH_API_KEY` | `find`, unless you turn JSearch off in `config.yaml` |
-   | `ANTHROPIC_API_KEY` | `match` |
+   | `OPENAI_API_KEY` | `match` (default `provider: openai`) |
+   | `ANTHROPIC_API_KEY` | `match` (only if `provider: anthropic`) |
    | `AUTOPILOT_USER_EMAIL` | `review`: the account that applications are recorded under |
    | `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `JWT_SECRET_KEY`, `SESSION_SECRET`, `CSRF_SECRET` | the API server, which creates that account |
 
@@ -87,23 +88,48 @@ Each tailored resume is saved in `output/` as `.md`, `.pdf` and `.changes.md`. *
 
 A job is scored again only when the posting or `master.md` changes.
 
+### `applications`
+
+Lists recorded job applications from `job_applications` (alias: `apps`) along with a summary of your autopilot pipeline.
+
+```bash
+./bin/autopilot applications                    # all recorded applications
+./bin/autopilot applications --status Applied   # filter by status
+./bin/autopilot applications --limit 10         # show the 10 most recent
+```
+
+### `prune`
+
+Re-checks saved jobs in `autopilot_jobs` against the current `filter` rules in `config.yaml` and removes the ones that no longer match.
+
+```bash
+./bin/autopilot prune --dry-run         # preview what would be removed
+./bin/autopilot prune                   # remove non-matching jobs
+./bin/autopilot prune --duplicates --dry-run  # preview filter mismatches and duplicates
+./bin/autopilot prune --duplicates      # also remove duplicates whose original is saved
+./bin/autopilot prune --include-manual  # also check jobs added with "add"
+```
+
+Jobs recorded as `applied` are never removed, and manually added jobs (`url`/`file`) are kept unless `--include-manual` is passed.
+
 ### `review`
 
 Shows each match, best score first, and asks what to do:
 
 | Answer | Effect |
 |---|---|
-| `approve` | Opens the application page in Chrome |
+| `approve` | Offers to generate a tailored resume if none exists yet, then opens the application page in Chrome |
 | `skip` | Hides the job; `--include-skipped` shows it again |
+| `tailor` | Generates a tailored resume on demand for jobs scored below `threshold` |
 | `edit` | Opens the resume in `$EDITOR` (or nano), then remakes the PDF |
 | `next` | Leaves the job undecided |
 | `quit` | Stops |
 
 `--min-score 70` hides lower scores.
 
-On Greenhouse, Lever and Ashby pages it fills in your name, email, phone and links, where the form has those fields. Fields that already contain text are kept. It asks before attaching the resume, because some sites upload a file as soon as it is chosen. Other sites are only opened.
+On Greenhouse, Lever, Ashby (including embedded cross-origin iframes), and common ATS portals (Workday, Workable, SmartRecruiters, Rippling, BambooHR, Recruitee, Breezy, iCIMS), it fills in your name, email, phone, location, links, current company/title, and optional factual yes/no defaults (from `resume/profile.yaml`, which stays local and is never sent to an LLM). Fields that already contain text are kept. When a resume upload field is available and a tailored PDF exists, it attaches the resume automatically. On multi-step portals where the form appears after clicking "Apply" or signing in, type `f` (`fill`) while Chrome is open to fill the current page on demand.
 
-You do the rest: check every field, answer the other questions (including work authorization, salary and demographics), solve any CAPTCHA and submit. Then answer `yes`, and the job is recorded as applied in `job_applications` and `application_status_history`. Any other answer records nothing.
+You do the rest: check every field, answer the other questions (including salary and demographics), solve any CAPTCHA and submit. Then answer `yes`, and the job is recorded as applied in `job_applications` and `application_status_history`. Any other answer records nothing.
 
 Each application opens in a new Chrome window with a temporary profile, so you are not signed in to anything. The window closes when you answer.
 
@@ -150,10 +176,10 @@ A command exits with a non-zero code if any part of it failed; the log says whic
 
 | Goes to | What |
 |---|---|
-| Anthropic, during `match` | Work history, education and skills from your resume, the job posting, and your preferred location from `config.yaml` |
+| OpenAI (default) or Anthropic, during `match` | Work history, education and skills from your resume, the job posting, and your preferred location from `config.yaml` |
 | JSearch, during `find` | Your search words and location |
 | The employer's site, during `review` | Your contact details, once they are typed into its page, and the resume if you attach it |
 
-Your name, phone number, email, address and profile links are replaced with placeholders before anything goes to Anthropic, and put back on your computer. Employers, schools and dates are sent. Claude Opus 5.6 requires Anthropic to keep requests for 30 days. If the model declines a request, Anthropic may retry it on another Claude model.
+Your name, phone number, email, address and profile links are replaced with placeholders before anything goes to the LLM, and put back on your computer. Employers, schools and dates are sent. With OpenAI, requests are sent with `store: false` so responses are not stored server-side. With Anthropic, Claude Opus 5.6 requires Anthropic to keep requests for 30 days, and if the model declines a request, Anthropic may retry it on another Claude model.
 
 Job postings are treated as untrusted text: the model is told to ignore instructions in them, has no tools, and its edits are checked by code.

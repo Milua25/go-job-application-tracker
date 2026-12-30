@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/job"
@@ -83,32 +84,85 @@ func (r *Runner) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, m := range incomplete {
+	incompleteJobs := make([]*job.Job, len(incomplete))
+	for i, m := range incomplete {
 		j, err := r.Repo.GetJob(ctx, m.JobID)
 		if err != nil {
 			return err
 		}
-		if err := r.prepare(ctx, j, m); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", label(j), err))
-			if fatal(ctx, err) {
-				return errors.Join(errs...)
-			}
-		}
+		incompleteJobs[i] = j
 	}
 
 	jobs, total, err := r.Repo.ListUnscored(ctx, r.Master.Hash, r.Limit)
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
+
+	tbl := style.NewTable([]style.Column{
+		{Header: "SCORE", Right: true},
+		{Header: "ID"},
+		{Header: "TITLE", MaxWidth: 45},
+		{Header: "COMPANY", MaxWidth: 24},
+		{Header: "RESUME"},
+	}, r.Color)
+	var sample [][]string
+	for _, j := range incompleteJobs {
+		sample = append(sample, []string{
+			"100",
+			j.ID.String()[:8],
+			style.Truncate(job.Printable(j.Title), 45),
+			style.Truncate(job.Printable(j.Company), 24),
+			"",
+		})
+	}
+	for _, j := range jobs {
+		sample = append(sample, []string{
+			"100",
+			j.ID.String()[:8],
+			style.Truncate(job.Printable(j.Title), 45),
+			style.Truncate(job.Printable(j.Company), 24),
+			"",
+		})
+	}
+	tbl.Fit(sample)
+
+	writeRow := func(j *job.Job, m *Match) {
+		resumeCell := r.Color.Dim("-")
+		if m.ResumePDFPath != "" {
+			resumeCell = r.Color.Dim(m.ResumePDFPath)
+		} else if m.ResumeMDPath != "" {
+			resumeCell = r.Color.Dim(m.ResumeMDPath)
+		}
+		tbl.WriteRow(r.Out, []string{
+			r.Color.Score(fmt.Sprintf("%d", m.Score), m.Score, r.Threshold),
+			j.ID.String()[:8],
+			style.Truncate(job.Printable(j.Title), 45),
+			style.Truncate(job.Printable(j.Company), 24),
+			resumeCell,
+		})
+	}
+
+	for i, m := range incomplete {
+		j := incompleteJobs[i]
+		if err := r.prepare(ctx, j, m); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", label(j), err))
+			if fatal(ctx, err) {
+				return errors.Join(errs...)
+			}
+			continue
+		}
+		writeRow(j, m)
+	}
+
 	scored := 0
 	for _, j := range jobs {
 		m, err := r.score(ctx, j)
 		if err == nil {
 			scored++
-			fmt.Fprintf(r.Out, "%s  %s\n", r.Color.Score(fmt.Sprintf("%3d", m.Score), m.Score, r.Threshold), label(j))
 			if m.Score >= r.Threshold {
 				err = r.prepare(ctx, j, m)
 			}
+			writeRow(j, m)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", label(j), err))
@@ -186,10 +240,17 @@ func (r *Runner) score(ctx context.Context, j *job.Job) (*Match, error) {
 	return m, r.Repo.SaveMatch(ctx, m)
 }
 
+// Prepare creates the tailored resume files (.md, .changes.md, .pdf) for an
+// already-scored match without re-scoring it.
+func (r *Runner) Prepare(ctx context.Context, j *job.Job, m *Match) error {
+	return r.prepare(ctx, j, m)
+}
+
 // prepare creates whatever a match still lacks. Each step is saved, so a
 // failure later on does not cost another API call.
 func (r *Runner) prepare(ctx context.Context, j *job.Job, m *Match) error {
-	base := filepath.Join(r.OutputDir, fileName(j))
+	dir := filepath.Join(r.OutputDir, jobDirName(j))
+	base := filepath.Join(dir, resumeFileName(r.Master.Contact().FullName, j.Title))
 	if m.ResumeMDPath == "" {
 		req, err := r.request(j)
 		if err != nil {
@@ -209,7 +270,7 @@ func (r *Runner) prepare(ctx context.Context, j *job.Job, m *Match) error {
 		if err != nil {
 			return fmt.Errorf("%w: %w", llm.ErrJob, err)
 		}
-		if err := os.MkdirAll(r.OutputDir, 0o700); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
 		if err := writeFile(base+".md", []byte(t.Markdown)); err != nil {
@@ -228,7 +289,6 @@ func (r *Runner) prepare(ctx context.Context, j *job.Job, m *Match) error {
 			return err
 		}
 	}
-	fmt.Fprintf(r.Out, "     resume: %s\n", r.Color.Dim(m.ResumePDFPath))
 	return nil
 }
 
@@ -280,16 +340,61 @@ func label(j *job.Job) string {
 	return s
 }
 
-var notFileSafe = regexp.MustCompile(`[^a-z0-9]+`)
+var (
+	notFileSafe = regexp.MustCompile(`[^a-z0-9]+`)
+	wordTokens  = regexp.MustCompile(`[\p{L}\p{N}]+`)
+)
 
-// fileName includes the time, so a new version never overwrites a
-// resume that was already sent.
-func fileName(j *job.Job) string {
-	s := strings.Trim(notFileSafe.ReplaceAllString(strings.ToLower(j.Company+" "+j.Title), "-"), "-")
-	if len(s) > 70 {
-		s = strings.Trim(s[:70], "-")
+// jobDirName isolates each tailored resume run in its own sanitized subfolder
+// so the PDF filename itself stays clean and never collides or overwrites.
+func jobDirName(j *job.Job) string {
+	company := strings.Trim(notFileSafe.ReplaceAllString(strings.ToLower(j.Company), "-"), "-")
+	if len(company) > 40 {
+		company = strings.Trim(company[:40], "-")
 	}
-	return fmt.Sprintf("%s-%s-%s", s, j.ID.String()[:8], time.Now().Format("20060102-150405"))
+	if company == "" {
+		company = "job"
+	}
+	return fmt.Sprintf("%s-%s-%s", company, j.ID.String()[:8], time.Now().Format("20060102-150405"))
+}
+
+// resumeFileName formats the base name as <Full_Name>_<Clean_Title>_Resume.
+func resumeFileName(fullName, title string) string {
+	cleanTitle := title
+	for _, sep := range []string{" — ", " - ", " | ", ", ", " ("} {
+		if before, _, ok := strings.Cut(cleanTitle, sep); ok && len(wordTokens.FindAllString(before, -1)) >= 2 {
+			cleanTitle = before
+		}
+	}
+	nameWords := formatFileWords(wordTokens.FindAllString(fullName, -1))
+	titleWords := formatFileWords(wordTokens.FindAllString(cleanTitle, -1))
+	if len(titleWords) > 6 {
+		titleWords = titleWords[:6]
+	}
+	parts := append(append([]string{}, nameWords...), titleWords...)
+	parts = append(parts, "Resume")
+	return strings.Join(parts, "_")
+}
+
+func formatFileWords(words []string) []string {
+	out := make([]string, 0, len(words))
+	for _, w := range words {
+		hasUpper := false
+		for _, r := range w {
+			if unicode.IsUpper(r) {
+				hasUpper = true
+				break
+			}
+		}
+		if hasUpper {
+			out = append(out, w)
+			continue
+		}
+		r := []rune(w)
+		r[0] = unicode.ToUpper(r[0])
+		out = append(out, string(r))
+	}
+	return out
 }
 
 func changeReport(j *job.Job, changes []resume.Change) string {

@@ -55,6 +55,8 @@ type Repository interface {
 type Page interface {
 	// Fill enters contact details if the form is supported.
 	Fill(ctx context.Context, c resume.Contact) (browser.Result, error)
+	// FillCurrent fills whichever form is currently open on demand.
+	FillCurrent(ctx context.Context, c resume.Contact) (browser.Result, error)
 	AttachResume(ctx context.Context, path string) error
 	Close()
 }
@@ -65,6 +67,7 @@ type Runner struct {
 	Contact    resume.Contact
 	ResumeHash string
 	RenderPDF  func(ctx context.Context, markdown string) ([]byte, error)
+	Tailor     func(ctx context.Context, j *job.Job, m *match.Match) error
 	Open       func(ctx context.Context, url string) (Page, error)
 	EditFile   func(ctx context.Context, path string) error
 	Ask        func(label string) (string, error)
@@ -130,8 +133,13 @@ func (r *Runner) one(ctx context.Context, it *Item) error {
 	r.refreshPDF(ctx, it.Match)
 	r.show(it)
 	for {
-		answer, err := r.choose("[a]pprove, [s]kip, [e]dit resume, [n]ext (decide later) or [q]uit",
-			"approve", "skip", "edit", "next", "quit")
+		prompt := "[a]pprove, [s]kip, [e]dit resume, [n]ext (decide later) or [q]uit"
+		options := []string{"approve", "skip", "edit", "next", "quit"}
+		if it.Match.ResumeMDPath == "" && r.Tailor != nil {
+			prompt = "[a]pprove, [s]kip, [t]ailor resume, [n]ext (decide later) or [q]uit"
+			options = []string{"approve", "skip", "tailor", "next", "quit"}
+		}
+		answer, err := r.choose(prompt, options...)
 		if err != nil {
 			return err
 		}
@@ -143,6 +151,10 @@ func (r *Runner) one(ctx context.Context, it *Item) error {
 			return r.apply(ctx, it)
 		case "skip":
 			return r.Repo.SaveDecision(ctx, it.Job.ID, Skipped)
+		case "tailor":
+			if err := r.tailor(ctx, it); err != nil {
+				return err
+			}
 		case "edit":
 			if err := r.edit(ctx, it.Match); err != nil {
 				return err
@@ -269,8 +281,38 @@ func (r *Runner) edit(ctx context.Context, m *match.Match) error {
 	return nil
 }
 
+func (r *Runner) tailor(ctx context.Context, it *Item) error {
+	if r.Tailor == nil {
+		return nil
+	}
+	r.say("Generating tailored resume...")
+	if err := r.Tailor(ctx, it.Job, it.Match); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.fail("Could not tailor the resume: %s", job.Printable(err.Error()))
+		return nil
+	}
+	r.say("Resume: %s", r.Color.Dim(resumePath(it.Match)))
+	if it.Match.ResumeMDPath != "" {
+		r.say("Changes: %s", r.Color.Dim(strings.TrimSuffix(it.Match.ResumeMDPath, ".md")+".changes.md"))
+	}
+	return nil
+}
+
 func (r *Runner) apply(ctx context.Context, it *Item) error {
 	m := it.Match
+	if m.ResumeMDPath == "" && r.Tailor != nil {
+		answer, err := r.choose("No tailored resume yet (scored below threshold). Generate one now? [y]es or [n]o", "yes", "no")
+		if err != nil {
+			return err
+		}
+		if answer == "yes" {
+			if err := r.tailor(ctx, it); err != nil {
+				return err
+			}
+		}
+	}
 	url := it.Job.ApplyURL
 	if url == "" {
 		url = it.Job.URL
@@ -283,32 +325,52 @@ func (r *Runner) apply(ctx context.Context, it *Item) error {
 		r.fail("Could not open the page: %s\nOpen it yourself: %s", job.Printable(err.Error()), job.Printable(url))
 	} else {
 		defer page.Close()
-		if err := r.fill(ctx, page, m); err != nil {
+		if err := r.fill(ctx, page, m, false); err != nil {
 			return err
 		}
 	}
 	r.say("Resume: %s", r.Color.Dim(resumePath(m)))
 	r.say("\nCheck every field, answer the remaining questions and submit the form yourself.")
 
-	answer, err := r.choose("Did you submit it? [y]es, [n]o (keep it for later) or [s]kip this job. Answering closes the window",
-		"yes", "no", "skip")
-	if err != nil {
-		return err
+	prompt := "Did you submit it? [y]es, [n]o (keep it for later) or [s]kip this job. Answering closes the window"
+	options := []string{"yes", "no", "skip"}
+	if page != nil {
+		prompt = "Did you submit it? [y]es, [n]o (keep it for later), [f]ill current page or [s]kip this job. Answering yes/no/skip closes the window"
+		options = []string{"yes", "no", "fill", "skip"}
 	}
-	switch answer {
-	case "yes":
-		if err := r.Repo.RecordApplied(ctx, it.Job, r.UserID, time.Now()); err != nil {
-			return fmt.Errorf("record the application: %w", err)
+	for {
+		answer, err := r.choose(prompt, options...)
+		if err != nil {
+			return err
 		}
-		r.say("%s", r.Color.Green("Recorded as applied."))
-	case "skip":
-		return r.Repo.SaveDecision(ctx, it.Job.ID, Skipped)
+		switch answer {
+		case "fill":
+			if err := r.fill(ctx, page, m, true); err != nil {
+				return err
+			}
+			continue
+		case "yes":
+			if err := r.Repo.RecordApplied(ctx, it.Job, r.UserID, time.Now()); err != nil {
+				return fmt.Errorf("record the application: %w", err)
+			}
+			r.say("%s", r.Color.Green("Recorded as applied."))
+		case "skip":
+			return r.Repo.SaveDecision(ctx, it.Job.ID, Skipped)
+		}
+		return nil
 	}
-	return nil
 }
 
-func (r *Runner) fill(ctx context.Context, page Page, m *match.Match) error {
-	res, err := page.Fill(ctx, r.Contact)
+func (r *Runner) fill(ctx context.Context, page Page, m *match.Match, onDemand bool) error {
+	var (
+		res browser.Result
+		err error
+	)
+	if onDemand {
+		res, err = page.FillCurrent(ctx, r.Contact)
+	} else {
+		res, err = page.Fill(ctx, r.Contact)
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -327,10 +389,6 @@ func (r *Runner) fill(ctx context.Context, page Page, m *match.Match) error {
 	}
 	if m.ResumePDFPath == "" || !res.CanAttach {
 		return nil
-	}
-	answer, err := r.choose("Attach the resume PDF? The site may upload it right away, before you submit. [y]es or [n]o", "yes", "no")
-	if err != nil || answer == "no" {
-		return err
 	}
 	if err := page.AttachResume(ctx, m.ResumePDFPath); err != nil {
 		if ctx.Err() != nil {

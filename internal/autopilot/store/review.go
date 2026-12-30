@@ -191,3 +191,69 @@ func (s *ReviewStore) RecordApplied(ctx context.Context, j *job.Job, userID uuid
 		}).Error
 	})
 }
+
+// Application summarizes a recorded row from job_applications, enriched with
+// the autopilot company and latest match score when linked.
+type Application struct {
+	ID        uuid.UUID  `gorm:"column:id"`
+	AppliedAt *time.Time `gorm:"column:applied_at"`
+	Status    string     `gorm:"column:status"`
+	Company   string     `gorm:"column:company"`
+	JobTitle  string     `gorm:"column:job_title"`
+	JobURL    string     `gorm:"column:job_url"`
+	Score     int        `gorm:"column:score"`
+}
+
+// ListApplications returns active job applications for userID, newest first.
+// Score is -1 when no autopilot match is linked.
+func (s *ReviewStore) ListApplications(ctx context.Context, userID uuid.UUID, status string, limit int) ([]Application, error) {
+	q := s.db.WithContext(ctx).Table("job_applications AS a").
+		Select(`a.id AS id,
+			a.applied_at AS applied_at,
+			s.label AS status,
+			COALESCE(NULLIF(j.company, ''), NULLIF(regexp_replace(COALESCE(a.notes, ''), '^Company:\s*', ''), ''), '') AS company,
+			a.job_title AS job_title,
+			COALESCE(a.job_url, '') AS job_url,
+			COALESCE((
+				SELECT m.score FROM autopilot_matches m
+				WHERE m.job_id = r.job_id
+				ORDER BY m.created_at DESC, m.id DESC
+				LIMIT 1
+			), -1) AS score`).
+		Joins("JOIN application_statuses s ON s.id = a.status_id").
+		Joins("LEFT JOIN autopilot_reviews r ON r.application_id = a.id").
+		Joins("LEFT JOIN autopilot_jobs j ON j.id = r.job_id").
+		Where("a.user_id = ? AND a.deleted_at IS NULL", userID)
+	if status != "" {
+		q = q.Where("lower(s.label) = lower(?)", status)
+	}
+	q = q.Order("a.applied_at DESC NULLS LAST, a.created_at DESC, a.id")
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	var out []Application
+	err := q.Scan(&out).Error
+	return out, err
+}
+
+// PipelineCounts returns counts of autopilot_jobs grouped by review decision
+// (with undecided rows counted under "undecided").
+func (s *ReviewStore) PipelineCounts(ctx context.Context) (map[string]int64, error) {
+	var rows []struct {
+		Decision string `gorm:"column:decision"`
+		Count    int64  `gorm:"column:count"`
+	}
+	err := s.db.WithContext(ctx).Table("autopilot_jobs AS j").
+		Select("COALESCE(r.decision, 'undecided') AS decision, COUNT(*) AS count").
+		Joins("LEFT JOIN autopilot_reviews r ON r.job_id = j.id").
+		Group("COALESCE(r.decision, 'undecided')").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	counts := make(map[string]int64, len(rows))
+	for _, r := range rows {
+		counts[r.Decision] = r.Count
+	}
+	return counts, nil
+}
