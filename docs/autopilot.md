@@ -95,9 +95,26 @@ Lists recorded job applications from `job_applications` (alias: `apps`) along wi
 
 ```bash
 ./bin/autopilot applications                    # all recorded applications
-./bin/autopilot applications --status Applied   # filter by status
+./bin/autopilot applications --status Applied   # filter by status (aliases work too, e.g. screen, rejected)
 ./bin/autopilot applications --limit 10         # show the 10 most recent
 ```
+
+### `status`
+
+Updates the status of a recorded application (using its 8-character ID from `applications`) and appends an entry to `application_status_history`.
+
+```bash
+./bin/autopilot status <id> rejected --note "Automated rejection email"
+./bin/autopilot status <id> screen --note "Recruiter call Thu 2pm"
+./bin/autopilot status <id> technical --note "System design round"
+./bin/autopilot status <id> final
+./bin/autopilot status <id> offer
+./bin/autopilot status <id> --history   # show full status timeline
+```
+
+Valid statuses and shorthand aliases: `Bookmarked` (`bookmark`), `Applied` (`apply`), `Phone Screen` (`screen`, `phone`, `recruiter`, `interview`, `interviewing`), `Technical Interview` (`technical`, `tech`), `Final Interview` (`final`, `onsite`), `Offer`, `Rejected` (`reject`), `Withdrawn` (`withdraw`).
+
+> **Future note (standalone IMAP email sync):** A planned follow-up (`autopilot sync-email`) would connect directly to Gmail over IMAP (`imap.gmail.com:993`) using a Google App Password in `.env` (no Google Cloud OAuth project needed), scan recent emails matching companies in your open `job_applications`, classify rejections / interview invites / offers with `--dry-run` or confirmation, and update `job_applications` + `application_status_history`.
 
 ### `prune`
 

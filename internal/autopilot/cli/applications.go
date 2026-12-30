@@ -19,6 +19,7 @@ import (
 type applicationRepo interface {
 	ListApplications(ctx context.Context, userID uuid.UUID, status string, limit int) ([]store.Application, error)
 	PipelineCounts(ctx context.Context) (map[string]int64, error)
+	StatusCounts(ctx context.Context, userID uuid.UUID) ([]store.StatusCount, error)
 }
 
 func runApplications(ctx context.Context, args []string, out, errOut io.Writer) error {
@@ -59,7 +60,11 @@ func runApplications(ctx context.Context, args []string, out, errOut io.Writer) 
 		return err
 	}
 
-	return listApplications(ctx, st, userID, strings.TrimSpace(*status), *limit, s.Match.Threshold, out)
+	filterStatus := strings.TrimSpace(*status)
+	if canonical, ok := normalizeStatus(filterStatus); ok {
+		filterStatus = canonical
+	}
+	return listApplications(ctx, st, userID, filterStatus, *limit, s.Match.Threshold, out)
 }
 
 func listApplications(ctx context.Context, repo applicationRepo, userID uuid.UUID, status string, limit, threshold int, out io.Writer) error {
@@ -69,6 +74,10 @@ func listApplications(ctx context.Context, repo applicationRepo, userID uuid.UUI
 		return err
 	}
 	counts, err := repo.PipelineCounts(ctx)
+	if err != nil {
+		return err
+	}
+	statusCounts, err := repo.StatusCounts(ctx, userID)
 	if err != nil {
 		return err
 	}
@@ -117,6 +126,13 @@ func listApplications(ctx context.Context, repo applicationRepo, userID uuid.UUI
 		fmt.Fprintf(out, "\n%s\n", color.Bold(fmt.Sprintf("%d %s.", len(apps), noun)))
 	}
 
+	if len(statusCounts) > 0 {
+		parts := make([]string, 0, len(statusCounts))
+		for _, sc := range statusCounts {
+			parts = append(parts, fmt.Sprintf("%d %s", sc.Count, colorStatus(color, job.Printable(sc.Status))))
+		}
+		fmt.Fprintf(out, "Statuses: %s\n", strings.Join(parts, ", "))
+	}
 	totalJobs := counts["applied"] + counts["approved"] + counts["undecided"] + counts["skipped"]
 	if totalJobs > 0 {
 		fmt.Fprintf(out, "Pipeline: %d applied, %d approved, %d undecided, %d skipped\n",

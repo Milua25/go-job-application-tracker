@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/job"
@@ -256,4 +257,136 @@ func (s *ReviewStore) PipelineCounts(ctx context.Context) (map[string]int64, err
 		counts[r.Decision] = r.Count
 	}
 	return counts, nil
+}
+
+// StatusHistoryEntry is one recorded row from application_status_history.
+type StatusHistoryEntry struct {
+	Status    string    `gorm:"column:status"`
+	Notes     string    `gorm:"column:notes"`
+	ChangedAt time.Time `gorm:"column:changed_at"`
+}
+
+// StatusCount counts active applications in one status.
+type StatusCount struct {
+	Status string `gorm:"column:status"`
+	Count  int64  `gorm:"column:count"`
+}
+
+const applicationSelect = `a.id AS id,
+	a.applied_at AS applied_at,
+	s.label AS status,
+	COALESCE(NULLIF(j.company, ''), NULLIF(regexp_replace(COALESCE(a.notes, ''), '^Company:\s*', ''), ''), '') AS company,
+	a.job_title AS job_title,
+	COALESCE(a.job_url, '') AS job_url,
+	COALESCE((
+		SELECT m.score FROM autopilot_matches m
+		WHERE m.job_id = r.job_id
+		ORDER BY m.created_at DESC, m.id DESC
+		LIMIT 1
+	), -1) AS score`
+
+// FindApplicationByIDPrefix looks up one active application for userID by ID prefix.
+func (s *ReviewStore) FindApplicationByIDPrefix(ctx context.Context, userID uuid.UUID, prefix string) (*Application, error) {
+	prefix = strings.ToLower(strings.TrimSpace(prefix))
+	if !idPrefix.MatchString(prefix) {
+		return nil, job.ErrNotFound
+	}
+	var found []Application
+	err := s.db.WithContext(ctx).Table("job_applications AS a").
+		Select(applicationSelect).
+		Joins("JOIN application_statuses s ON s.id = a.status_id").
+		Joins("LEFT JOIN autopilot_reviews r ON r.application_id = a.id").
+		Joins("LEFT JOIN autopilot_jobs j ON j.id = r.job_id").
+		Where("a.user_id = ? AND a.deleted_at IS NULL AND a.id::text LIKE ?", userID, prefix+"%").
+		Limit(2).
+		Scan(&found).Error
+	if err != nil {
+		return nil, err
+	}
+	switch len(found) {
+	case 0:
+		return nil, job.ErrNotFound
+	case 1:
+		return &found[0], nil
+	default:
+		return nil, job.ErrAmbiguous
+	}
+}
+
+// UpdateApplicationStatus changes an active application's status and appends
+// an entry to application_status_history without overwriting job_applications.notes.
+func (s *ReviewStore) UpdateApplicationStatus(ctx context.Context, userID, appID uuid.UUID, statusLabel, note string, at time.Time) (string, error) {
+	var canonical string
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var statusRow struct {
+			ID    uuid.UUID `gorm:"column:id"`
+			Label string    `gorm:"column:label"`
+		}
+		err := tx.Table("application_statuses").
+			Select("id, label").
+			Where("lower(label) = lower(?)", statusLabel).
+			Take(&statusRow).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("unknown application status %q", statusLabel)
+		}
+		if err != nil {
+			return err
+		}
+
+		var app applicationRow
+		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			First(&app, "id = ? AND user_id = ? AND deleted_at IS NULL", appID, userID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return job.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		now := time.Now().UTC()
+		if err := tx.Model(&applicationRow{}).
+			Where("id = ? AND user_id = ?", appID, userID).
+			Updates(map[string]any{"status_id": statusRow.ID, "updated_at": now}).Error; err != nil {
+			return err
+		}
+		if err := tx.Create(&historyRow{
+			ID:            uuid.New(),
+			ApplicationID: appID,
+			StatusID:      statusRow.ID,
+			Notes:         note,
+			ChangedAt:     at.UTC(),
+			ChangedBy:     userID,
+		}).Error; err != nil {
+			return err
+		}
+		canonical = statusRow.Label
+		return nil
+	})
+	return canonical, err
+}
+
+// ListApplicationHistory returns the status timeline for one active application, oldest first.
+func (s *ReviewStore) ListApplicationHistory(ctx context.Context, userID, appID uuid.UUID) ([]StatusHistoryEntry, error) {
+	var out []StatusHistoryEntry
+	err := s.db.WithContext(ctx).Table("application_status_history AS h").
+		Select("s.label AS status, COALESCE(h.notes, '') AS notes, h.changed_at AS changed_at").
+		Joins("JOIN application_statuses s ON s.id = h.status_id").
+		Joins("JOIN job_applications a ON a.id = h.application_id").
+		Where("h.application_id = ? AND a.user_id = ? AND a.deleted_at IS NULL", appID, userID).
+		Order("h.changed_at ASC, h.id ASC").
+		Scan(&out).Error
+	return out, err
+}
+
+// StatusCounts returns active application counts grouped by status in sort_order.
+func (s *ReviewStore) StatusCounts(ctx context.Context, userID uuid.UUID) ([]StatusCount, error) {
+	var out []StatusCount
+	err := s.db.WithContext(ctx).Table("job_applications AS a").
+		Select("s.label AS status, COUNT(*) AS count").
+		Joins("JOIN application_statuses s ON s.id = a.status_id").
+		Where("a.user_id = ? AND a.deleted_at IS NULL", userID).
+		Group("s.label, s.sort_order").
+		Order("s.sort_order ASC").
+		Scan(&out).Error
+	return out, err
 }

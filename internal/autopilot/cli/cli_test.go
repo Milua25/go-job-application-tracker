@@ -308,8 +308,9 @@ func TestPrune_Duplicates(t *testing.T) {
 }
 
 type fakeAppRepo struct {
-	apps   []store.Application
-	counts map[string]int64
+	apps         []store.Application
+	counts       map[string]int64
+	statusCounts []store.StatusCount
 }
 
 func (f *fakeAppRepo) ListApplications(context.Context, uuid.UUID, string, int) ([]store.Application, error) {
@@ -318,6 +319,10 @@ func (f *fakeAppRepo) ListApplications(context.Context, uuid.UUID, string, int) 
 
 func (f *fakeAppRepo) PipelineCounts(context.Context) (map[string]int64, error) {
 	return f.counts, nil
+}
+
+func (f *fakeAppRepo) StatusCounts(context.Context, uuid.UUID) ([]store.StatusCount, error) {
+	return f.statusCounts, nil
 }
 
 func TestApplications(t *testing.T) {
@@ -347,10 +352,14 @@ func TestApplications(t *testing.T) {
 			},
 		},
 		counts: map[string]int64{"applied": 2, "approved": 1, "undecided": 4, "skipped": 3},
+		statusCounts: []store.StatusCount{
+			{Status: "Applied", Count: 1},
+			{Status: "Phone Screen", Count: 1},
+		},
 	}
 	out.Reset()
 	require.NoError(t, listApplications(context.Background(), populated, userID, "", 0, 70, &out))
-	for _, want := range []string{"ID", "DATE", "STATUS", "SCORE", "COMPANY", "TITLE", "URL", "2026-12-30", "Applied", "88", "1Password", "Senior SRE", "Phone Screen", "2 applications.", "Pipeline: 2 applied, 1 approved, 4 undecided, 3 skipped"} {
+	for _, want := range []string{"ID", "DATE", "STATUS", "SCORE", "COMPANY", "TITLE", "URL", "2026-12-30", "Applied", "88", "1Password", "Senior SRE", "Phone Screen", "2 applications.", "Statuses: 1 Applied, 1 Phone Screen", "Pipeline: 2 applied, 1 approved, 4 undecided, 3 skipped"} {
 		assert.Contains(t, out.String(), want)
 	}
 
@@ -419,4 +428,109 @@ func TestDraftApplicationAnswers_RedactsAndSkipsPlaceholders(t *testing.T) {
 	assert.Equal(t, map[string]string{"q1": "I built Kubernetes clusters."}, got)
 	assert.NotContains(t, client.gotReq.Job, "jordan@example.com")
 	assert.NotContains(t, client.gotQs[0].Question, "jordan@example.com")
+}
+
+func TestNormalizeStatus(t *testing.T) {
+	cases := map[string]string{
+		"Bookmarked":          "Bookmarked",
+		"bookmark":            "Bookmarked",
+		"Applied":             "Applied",
+		"apply":               "Applied",
+		"phone screen":        "Phone Screen",
+		"SCREEN":              "Phone Screen",
+		"interviewing":        "Phone Screen",
+		"tech":                "Technical Interview",
+		"Technical Interview": "Technical Interview",
+		"final":               "Final Interview",
+		"onsite":              "Final Interview",
+		"offer":               "Offer",
+		"reject":              "Rejected",
+		"Rejected":            "Rejected",
+		"withdraw":            "Withdrawn",
+	}
+	for in, want := range cases {
+		got, ok := normalizeStatus(in)
+		assert.True(t, ok, in)
+		assert.Equal(t, want, got, in)
+	}
+	_, ok := normalizeStatus("ghosted")
+	assert.False(t, ok)
+}
+
+func TestParseStatus(t *testing.T) {
+	o, err := parseStatus([]string{"abc12345", "phone", "screen", "--note", "Thu 2pm"}, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, "abc12345", o.appID)
+	assert.Equal(t, "Phone Screen", o.status)
+	assert.Equal(t, "Thu 2pm", o.note)
+	assert.False(t, o.history)
+
+	o, err = parseStatus([]string{"--note", "Auto email", "abc12345", "rejected"}, io.Discard)
+	require.NoError(t, err)
+	assert.Equal(t, "Rejected", o.status)
+	assert.Equal(t, "Auto email", o.note)
+
+	o, err = parseStatus([]string{"abc12345", "--history"}, io.Discard)
+	require.NoError(t, err)
+	assert.True(t, o.history)
+
+	for _, bad := range [][]string{
+		{},
+		{"abc12345"},
+		{"abc12345", "unknown"},
+		{"abc12345", "--history", "rejected"},
+		{"abc12345", "--history", "--note", "x"},
+	} {
+		_, err := parseStatus(bad, io.Discard)
+		assert.ErrorIs(t, err, errUsage, "%v", bad)
+	}
+}
+
+type fakeStatusRepo struct {
+	app     *store.Application
+	history []store.StatusHistoryEntry
+	gotNote string
+	gotStat string
+}
+
+func (f *fakeStatusRepo) FindApplicationByIDPrefix(context.Context, uuid.UUID, string) (*store.Application, error) {
+	return f.app, nil
+}
+func (f *fakeStatusRepo) UpdateApplicationStatus(_ context.Context, _, _ uuid.UUID, statusLabel, note string, _ time.Time) (string, error) {
+	f.gotStat = statusLabel
+	f.gotNote = note
+	return statusLabel, nil
+}
+func (f *fakeStatusRepo) ListApplicationHistory(context.Context, uuid.UUID, uuid.UUID) ([]store.StatusHistoryEntry, error) {
+	return f.history, nil
+}
+
+func TestStatus_UpdateAndHistory(t *testing.T) {
+	userID := uuid.New()
+	appID := uuid.New()
+	at := time.Date(2026, 12, 30, 14, 0, 0, 0, time.UTC)
+	repo := &fakeStatusRepo{
+		app: &store.Application{
+			ID: appID, Status: "Applied", Company: "1Password", JobTitle: "Senior SRE",
+		},
+		history: []store.StatusHistoryEntry{
+			{Status: "Applied", Notes: "Recorded by autopilot", ChangedAt: at},
+			{Status: "Phone Screen", Notes: "Recruiter call", ChangedAt: at.Add(24 * time.Hour)},
+		},
+	}
+
+	var out bytes.Buffer
+	require.NoError(t, updateStatus(context.Background(), repo, userID, appID.String()[:8], "Rejected", "Automated email", &out))
+	assert.Equal(t, "Rejected", repo.gotStat)
+	assert.Equal(t, "Automated email", repo.gotNote)
+	assert.Contains(t, out.String(), appID.String()[:8])
+	assert.Contains(t, out.String(), "1Password | Senior SRE")
+	assert.Contains(t, out.String(), "Applied -> Rejected")
+	assert.Contains(t, out.String(), "Note: Automated email")
+
+	out.Reset()
+	require.NoError(t, showStatusHistory(context.Background(), repo, userID, appID.String()[:8], &out))
+	for _, want := range []string{"DATE", "STATUS", "NOTES", "Recorded by autopilot", "Phone Screen", "Recruiter call"} {
+		assert.Contains(t, out.String(), want)
+	}
 }

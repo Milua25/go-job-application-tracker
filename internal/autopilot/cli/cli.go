@@ -26,6 +26,7 @@ Commands:
   match                 Score saved jobs and prepare tailored resumes
   review                Go through the matches and apply, one at a time
   applications          List recorded job applications and pipeline summary
+  status <id> <status>  Update an application's status or view its history
   prune                 Remove saved jobs that no longer match config.yaml's filter
 
 Run "autopilot <command> -h" for a command's options.
@@ -60,6 +61,8 @@ func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer
 		err = runReview(ctx, args[1:], in, out, errOut)
 	case "applications", "apps":
 		err = runApplications(ctx, args[1:], out, errOut)
+	case "status":
+		err = runStatus(ctx, args[1:], out, errOut)
 	case "prune":
 		err = runPrune(ctx, args[1:], out, errOut)
 	case "help", "-h", "--help":
