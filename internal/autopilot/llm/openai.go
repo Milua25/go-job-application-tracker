@@ -89,6 +89,23 @@ func (c *OpenAI) Tailor(ctx context.Context, r Request, s *Score) ([]resume.Edit
 	return out.Lines, err
 }
 
+func (c *OpenAI) DraftAnswers(ctx context.Context, r Request, questions []ApplicationQuestion) ([]ApplicationAnswer, error) {
+	if len(questions) == 0 {
+		return nil, nil
+	}
+	user, err := draftUserMessage(r, questions)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Answers []ApplicationAnswer `json:"answers"`
+	}
+	err = c.ask(ctx, draftPrompt, r.Resume, user, "application_answers", draftSchema, &out, func() error {
+		return validateDraft(out.Answers, questions)
+	})
+	return out.Answers, err
+}
+
 type openAIRequest struct {
 	Model           string           `json:"model"`
 	Instructions    string           `json:"instructions"`

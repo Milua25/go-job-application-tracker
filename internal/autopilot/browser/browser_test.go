@@ -282,3 +282,33 @@ func TestFillCurrent_ProfileAndYesNoControls(t *testing.T) {
 	assert.Equal(t, "CA", eval[string](t, p, `document.getElementById("cty").value`))
 	assert.True(t, eval[bool](t, p, `document.querySelector('input[name="wa_res"][value="Yes"]').checked`))
 }
+
+func TestSystemOpenCommand(t *testing.T) {
+	t.Parallel()
+	target := "https://example.com/jobs/123"
+	name, args, err := systemOpenCommand("darwin", target)
+	require.NoError(t, err)
+	assert.Equal(t, "open", name)
+	assert.Equal(t, []string{target}, args)
+
+	name, args, err = systemOpenCommand("linux", target)
+	require.NoError(t, err)
+	assert.Equal(t, "xdg-open", name)
+	assert.Equal(t, []string{target}, args)
+
+	name, args, err = systemOpenCommand("windows", target)
+	require.NoError(t, err)
+	assert.Equal(t, "rundll32", name)
+	assert.Equal(t, []string{"url.dll,FileProtocolHandler", target}, args)
+
+	_, _, err = systemOpenCommand("plan9", target)
+	assert.ErrorContains(t, err, "not supported on plan9")
+}
+
+func TestOpenSystem_RejectsNonHTTP(t *testing.T) {
+	t.Parallel()
+	for _, bad := range []string{"file:///etc/passwd", "javascript:alert(1)", "", "https://"} {
+		err := OpenSystem(context.Background(), bad)
+		assert.ErrorContains(t, err, "no usable web link", "input: %q", bad)
+	}
+}

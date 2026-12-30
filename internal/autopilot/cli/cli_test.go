@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/browser"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/job"
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/llm"
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/resume"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/settings"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/source"
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/store"
@@ -353,4 +356,67 @@ func TestApplications(t *testing.T) {
 
 	assert.ErrorIs(t, runApplications(context.Background(), []string{"extra"}, io.Discard, io.Discard), errUsage)
 	assert.ErrorIs(t, runApplications(context.Background(), []string{"--limit", "-1"}, io.Discard, io.Discard), errUsage)
+}
+
+func TestPrompter_OptionalLine(t *testing.T) {
+	var out bytes.Buffer
+	p := newPrompter(context.Background(), strings.NewReader("\n https://example.com/apply \n"), &out)
+
+	got, err := p.optionalLine("URL")
+	require.NoError(t, err)
+	assert.Equal(t, "", got)
+
+	got, err = p.optionalLine("URL")
+	require.NoError(t, err)
+	assert.Equal(t, "https://example.com/apply", got)
+
+	_, err = p.optionalLine("URL")
+	assert.EqualError(t, err, "no more input")
+}
+
+type fakeDraftLLM struct {
+	gotReq llm.Request
+	gotQs  []llm.ApplicationQuestion
+	out    []llm.ApplicationAnswer
+}
+
+func (f *fakeDraftLLM) Model() string    { return "fake" }
+func (f *fakeDraftLLM) Usage() llm.Usage { return llm.Usage{} }
+func (f *fakeDraftLLM) Score(context.Context, llm.Request) (*llm.Score, error) {
+	return nil, errors.New("unexpected")
+}
+func (f *fakeDraftLLM) Tailor(context.Context, llm.Request, *llm.Score) ([]resume.Edit, error) {
+	return nil, errors.New("unexpected")
+}
+func (f *fakeDraftLLM) DraftAnswers(_ context.Context, r llm.Request, qs []llm.ApplicationQuestion) ([]llm.ApplicationAnswer, error) {
+	f.gotReq = r
+	f.gotQs = qs
+	return f.out, nil
+}
+
+func TestDraftApplicationAnswers_RedactsAndSkipsPlaceholders(t *testing.T) {
+	master, err := resume.Parse("# Jordan Example\njordan@example.com\n\n## Work\n\n- Built Kubernetes clusters\n")
+	require.NoError(t, err)
+	client := &fakeDraftLLM{
+		out: []llm.ApplicationAnswer{
+			{ID: "q1", Answer: "I built Kubernetes clusters."},
+			{ID: "q2", Answer: "Reach me at [PRIVATE_1]."},
+			{ID: "q3", Answer: "   "},
+		},
+	}
+	j := &job.Job{
+		Title:       "Senior SRE",
+		Company:     "Acme",
+		Description: "Contact jordan@example.com for details.",
+	}
+	qs := []browser.Question{
+		{ID: "q1", Label: "Why Acme? Email jordan@example.com", Multiline: true},
+		{ID: "q2", Label: "Best contact method?"},
+		{ID: "q3", Label: "Anything else?"},
+	}
+	got, err := draftApplicationAnswers(context.Background(), client, master, "Canada", j, qs)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"q1": "I built Kubernetes clusters."}, got)
+	assert.NotContains(t, client.gotReq.Job, "jordan@example.com")
+	assert.NotContains(t, client.gotQs[0].Question, "jordan@example.com")
 }

@@ -46,7 +46,7 @@ func automationBanned(host string) bool {
 type PageFetcher struct {
 	client                    *http.Client
 	greenhouse, lever, leverE board
-	ashby                     board
+	ashby, smartrecruiters    board
 }
 
 func NewPageFetcher(c *http.Client) *PageFetcher {
@@ -55,7 +55,8 @@ func NewPageFetcher(c *http.Client) *PageFetcher {
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &PageFetcher{
 		client: &noRedirect, greenhouse: newGreenhouse(c),
-		lever: newLever(c, false), leverE: newLever(c, true), ashby: newAshby(c),
+		lever: newLever(c, false), leverE: newLever(c, true),
+		ashby: newAshby(c), smartrecruiters: newSmartRecruiters(c),
 	}
 }
 
@@ -129,6 +130,10 @@ func (f *PageFetcher) boardFor(u *url.URL) (b board, name, id string) {
 	case "jobs.ashbyhq.com":
 		if len(p) >= 2 {
 			return f.ashby, p[0], p[1]
+		}
+	case "jobs.smartrecruiters.com":
+		if len(p) >= 2 {
+			return f.smartrecruiters, p[0], p[1]
 		}
 	}
 	return nil, "", ""

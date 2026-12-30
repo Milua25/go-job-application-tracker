@@ -12,6 +12,7 @@ You need Go, Docker and Google Chrome.
    |---|---|
    | `DB_*` | every command |
    | `JSEARCH_API_KEY` | `find`, unless you turn JSearch off in `config.yaml` |
+   | `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` | `find`, only if `sources.adzuna.enabled: true` in `config.yaml` |
    | `OPENAI_API_KEY` | `match` (default `provider: openai`) |
    | `ANTHROPIC_API_KEY` | `match` (only if `provider: anthropic`) |
    | `AUTOPILOT_USER_EMAIL` | `review`: the account that applications are recorded under |
@@ -119,15 +120,16 @@ Shows each match, best score first, and asks what to do:
 | Answer | Effect |
 |---|---|
 | `approve` | Offers to generate a tailored resume if none exists yet, then opens the application page in Chrome |
+| `browser` | Opens the application page in your default browser without automation (useful for Cloudflare-protected sites) |
 | `skip` | Hides the job; `--include-skipped` shows it again |
 | `tailor` | Generates a tailored resume on demand for jobs scored below `threshold` |
 | `edit` | Opens the resume in `$EDITOR` (or nano), then remakes the PDF |
 | `next` | Leaves the job undecided |
 | `quit` | Stops |
 
-`--min-score 70` hides lower scores.
+`--min-score 70` hides lower scores. `--system-browser` opens all approved jobs directly in your default browser instead of automated Chrome. When you choose `approve` or `browser`, Autopilot asks for an optional application URL: press Enter to use the saved link, or paste a direct ATS link to open, autofill, and record as the application URL.
 
-On Greenhouse, Lever, Ashby (including embedded cross-origin iframes), and common ATS portals (Workday, Workable, SmartRecruiters, Rippling, BambooHR, Recruitee, Breezy, iCIMS), it fills in your name, email, phone, location, links, current company/title, and optional factual yes/no defaults (from `resume/profile.yaml`, which stays local and is never sent to an LLM). Fields that already contain text are kept. When a resume upload field is available and a tailored PDF exists, it attaches the resume automatically. On multi-step portals where the form appears after clicking "Apply" or signing in, type `f` (`fill`) while Chrome is open to fill the current page on demand.
+On Greenhouse, Lever, Ashby (including embedded cross-origin iframes), and common ATS portals (Workday, Workable, SmartRecruiters, Rippling, BambooHR, Recruitee, Breezy, iCIMS), it fills in your name, email, phone, location, links, current company/title, and optional factual yes/no defaults (from `resume/profile.yaml`, which stays local and is never sent to an LLM). Fields that already contain text are kept. When a resume upload field is available and a tailored PDF exists, it attaches the resume automatically. On multi-step portals where the form appears after clicking "Apply" or signing in, type `f` (`fill`) while Chrome is open to fill the current page on demand. For custom open-ended text questions (such as "Why this company?"), type `d` (`draft`) while Chrome is open to scan unanswered fields (skipping salary, EEO, legal, and contact fields), draft resume-grounded answers with your configured LLM, fill them into the page, and print them in the terminal for review before submitting. If a site blocks automated Chrome (for example with Cloudflare), type `b` (`browser`) to close the automated window and reopen the link in your default browser.
 
 You do the rest: check every field, answer the other questions (including salary and demographics), solve any CAPTCHA and submit. Then answer `yes`, and the job is recorded as applied in `job_applications` and `application_status_history`. Any other answer records nothing.
 

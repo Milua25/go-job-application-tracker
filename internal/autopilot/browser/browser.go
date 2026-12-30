@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
@@ -27,6 +28,22 @@ const (
 
 //go:embed fill.js
 var fillJS string
+
+//go:embed questions.js
+var questionsJS string
+
+//go:embed fill_answers.js
+var fillAnswersJS string
+
+// Question describes one unanswered custom text field on an application form.
+type Question struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Placeholder string `json:"placeholder,omitempty"`
+	Multiline   bool   `json:"multiline"`
+	MaxLength   int    `json:"max_length,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+}
 
 // form describes the contact fields of one applicant tracking system. Fields
 // not listed here are never touched.
@@ -144,6 +161,33 @@ func Open(ctx context.Context, link string) (*Page, error) {
 		return nil, err
 	}
 	return open(ctx, target, chromedp.WithVisibleWindow())
+}
+
+// OpenSystem opens the application page in the user's default browser without
+// DevTools automation or a temporary profile.
+func OpenSystem(ctx context.Context, link string) error {
+	target, err := applicationURL(link)
+	if err != nil {
+		return err
+	}
+	name, args, err := systemOpenCommand(runtime.GOOS, target)
+	if err != nil {
+		return err
+	}
+	return exec.CommandContext(ctx, name, args...).Run()
+}
+
+func systemOpenCommand(goos, target string) (string, []string, error) {
+	switch goos {
+	case "darwin":
+		return "open", []string{target}, nil
+	case "linux":
+		return "xdg-open", []string{target}, nil
+	case "windows":
+		return "rundll32", []string{"url.dll,FileProtocolHandler", target}, nil
+	default:
+		return "", nil, fmt.Errorf("opening the default browser is not supported on %s", goos)
+	}
 }
 
 func open(ctx context.Context, target string, opts ...chromedp.ContextOption) (*Page, error) {
@@ -303,6 +347,66 @@ func (p *Page) FillCurrent(_ context.Context, c resume.Contact) (Result, error) 
 	}
 	p.allowGenericHost = strings.ToLower(u.Host)
 	return p.fillForm(p.ctx, genericATS, c)
+}
+
+func (p *Page) resolveActiveTarget(lookupCtx context.Context) (context.Context, func(), bool, error) {
+	targetCtx, detach, _, ok, err := p.resolveForm(lookupCtx)
+	if err != nil {
+		detach()
+		return nil, noop, false, err
+	}
+	if ok {
+		return targetCtx, detach, true, nil
+	}
+	detach()
+	loc, err := chromedp.Run(lookupCtx, chromedp.Evaluate[string](`window.location.href`))
+	if err != nil {
+		return nil, noop, false, err
+	}
+	u, err := url.Parse(loc)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return nil, noop, false, nil
+	}
+	return p.ctx, noop, true, nil
+}
+
+// ExtractQuestions scans the active application form (including supported
+// cross-origin iframes) for visible, empty custom text questions.
+func (p *Page) ExtractQuestions(_ context.Context) ([]Question, error) {
+	lookupCtx, cancelLookup := context.WithTimeout(p.ctx, formTimeout)
+	defer cancelLookup()
+	targetCtx, detach, ok, err := p.resolveActiveTarget(lookupCtx)
+	defer detach()
+	if err != nil || !ok {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(targetCtx, formTimeout)
+	defer cancel()
+	script := fmt.Sprintf("(%s)()", strings.TrimSpace(questionsJS))
+	return chromedp.Run(ctx, chromedp.Evaluate[[]Question](script))
+}
+
+// FillAnswers enters drafted answers into elements previously tagged by
+// ExtractQuestions. It never overwrites non-empty fields or submits the form.
+func (p *Page) FillAnswers(_ context.Context, answers map[string]string) ([]string, error) {
+	if len(answers) == 0 {
+		return nil, nil
+	}
+	lookupCtx, cancelLookup := context.WithTimeout(p.ctx, formTimeout)
+	defer cancelLookup()
+	targetCtx, detach, ok, err := p.resolveActiveTarget(lookupCtx)
+	defer detach()
+	if err != nil || !ok {
+		return nil, err
+	}
+	args, err := json.Marshal(map[string]any{"answers": answers})
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(targetCtx, formTimeout)
+	defer cancel()
+	script := fmt.Sprintf("(%s)(%s)", strings.TrimSpace(fillAnswersJS), args)
+	return chromedp.Run(ctx, chromedp.Evaluate[[]string](script))
 }
 
 func (p *Page) fillForm(targetCtx context.Context, f form, c resume.Contact) (Result, error) {

@@ -91,6 +91,9 @@ func (f *fakeLLM) Tailor(context.Context, llm.Request, *llm.Score) ([]resume.Edi
 	f.tails++
 	return []resume.Edit{{ID: "L2", Text: "Wrote rust services"}}, nil
 }
+func (f *fakeLLM) DraftAnswers(context.Context, llm.Request, []llm.ApplicationQuestion) ([]llm.ApplicationAnswer, error) {
+	return nil, nil
+}
 
 func setup(t *testing.T, f *fakeLLM, titles ...string) (*match.Runner, *memRepo, *bytes.Buffer) {
 	t.Helper()

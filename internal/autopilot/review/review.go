@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -57,21 +58,29 @@ type Page interface {
 	Fill(ctx context.Context, c resume.Contact) (browser.Result, error)
 	// FillCurrent fills whichever form is currently open on demand.
 	FillCurrent(ctx context.Context, c resume.Contact) (browser.Result, error)
+	// ExtractQuestions scans the active form for unanswered custom text questions.
+	ExtractQuestions(ctx context.Context) ([]browser.Question, error)
+	// FillAnswers fills drafted answers into fields tagged by ExtractQuestions.
+	FillAnswers(ctx context.Context, answers map[string]string) ([]string, error)
 	AttachResume(ctx context.Context, path string) error
 	Close()
 }
 
 type Runner struct {
-	Repo       Repository
-	UserID     uuid.UUID
-	Contact    resume.Contact
-	ResumeHash string
-	RenderPDF  func(ctx context.Context, markdown string) ([]byte, error)
-	Tailor     func(ctx context.Context, j *job.Job, m *match.Match) error
-	Open       func(ctx context.Context, url string) (Page, error)
-	EditFile   func(ctx context.Context, path string) error
-	Ask        func(label string) (string, error)
-	Out        io.Writer
+	Repo             Repository
+	UserID           uuid.UUID
+	Contact          resume.Contact
+	ResumeHash       string
+	RenderPDF        func(ctx context.Context, markdown string) ([]byte, error)
+	Tailor           func(ctx context.Context, j *job.Job, m *match.Match) error
+	Draft            func(ctx context.Context, j *job.Job, questions []browser.Question) (map[string]string, error)
+	Open             func(ctx context.Context, url string) (Page, error)
+	OpenSystem       func(ctx context.Context, url string) error
+	UseSystemBrowser bool
+	EditFile         func(ctx context.Context, path string) error
+	Ask              func(label string) (string, error)
+	AskOptional      func(label string) (string, error)
+	Out              io.Writer
 	Color      style.Palette
 	Threshold  int // scores from here up are shown as strong
 }
@@ -133,11 +142,22 @@ func (r *Runner) one(ctx context.Context, it *Item) error {
 	r.refreshPDF(ctx, it.Match)
 	r.show(it)
 	for {
-		prompt := "[a]pprove, [s]kip, [e]dit resume, [n]ext (decide later) or [q]uit"
-		options := []string{"approve", "skip", "edit", "next", "quit"}
-		if it.Match.ResumeMDPath == "" && r.Tailor != nil {
+		canBrowser := r.OpenSystem != nil && !r.UseSystemBrowser
+		var prompt string
+		var options []string
+		switch {
+		case it.Match.ResumeMDPath == "" && r.Tailor != nil && canBrowser:
+			prompt = "[a]pprove, [b]rowser, [s]kip, [t]ailor resume, [n]ext (decide later) or [q]uit"
+			options = []string{"approve", "browser", "skip", "tailor", "next", "quit"}
+		case it.Match.ResumeMDPath == "" && r.Tailor != nil:
 			prompt = "[a]pprove, [s]kip, [t]ailor resume, [n]ext (decide later) or [q]uit"
 			options = []string{"approve", "skip", "tailor", "next", "quit"}
+		case canBrowser:
+			prompt = "[a]pprove, [b]rowser, [s]kip, [e]dit resume, [n]ext (decide later) or [q]uit"
+			options = []string{"approve", "browser", "skip", "edit", "next", "quit"}
+		default:
+			prompt = "[a]pprove, [s]kip, [e]dit resume, [n]ext (decide later) or [q]uit"
+			options = []string{"approve", "skip", "edit", "next", "quit"}
 		}
 		answer, err := r.choose(prompt, options...)
 		if err != nil {
@@ -148,7 +168,12 @@ func (r *Runner) one(ctx context.Context, it *Item) error {
 			if err := r.Repo.SaveDecision(ctx, it.Job.ID, Approved); err != nil {
 				return err
 			}
-			return r.apply(ctx, it)
+			return r.apply(ctx, it, r.UseSystemBrowser)
+		case "browser":
+			if err := r.Repo.SaveDecision(ctx, it.Job.ID, Approved); err != nil {
+				return err
+			}
+			return r.apply(ctx, it, true)
 		case "skip":
 			return r.Repo.SaveDecision(ctx, it.Job.ID, Skipped)
 		case "tailor":
@@ -300,7 +325,51 @@ func (r *Runner) tailor(ctx context.Context, it *Item) error {
 	return nil
 }
 
-func (r *Runner) apply(ctx context.Context, it *Item) error {
+func (r *Runner) openInSystemBrowser(ctx context.Context, url string) error {
+	if err := r.OpenSystem(ctx, url); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.fail("Could not open your default browser: %s\nOpen it yourself: %s", job.Printable(err.Error()), job.Printable(url))
+		return nil
+	}
+	r.say("Opened in your default browser.")
+	return nil
+}
+
+func (r *Runner) resolveApplyURL(it *Item) (string, bool, error) {
+	saved := it.Job.ApplyURL
+	if saved == "" {
+		saved = it.Job.URL
+	}
+	if r.AskOptional == nil {
+		return saved, false, nil
+	}
+	if saved != "" && saved != it.Job.URL {
+		r.say("Apply link: %s", r.Color.Dim(job.Printable(saved)))
+	}
+	label := "Application URL (Enter to use saved link, or paste a direct URL)"
+	if saved == "" {
+		label = "Application URL (paste a direct URL, or Enter to skip opening)"
+	}
+	for {
+		raw, err := r.AskOptional(label)
+		if err != nil {
+			return "", false, err
+		}
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return saved, false, nil
+		}
+		u, parseErr := url.Parse(raw)
+		if parseErr == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+			return raw, true, nil
+		}
+		r.say("Please paste a full http:// or https:// URL, or press Enter to use the saved link.")
+	}
+}
+
+func (r *Runner) apply(ctx context.Context, it *Item, systemBrowser bool) error {
 	m := it.Match
 	if m.ResumeMDPath == "" && r.Tailor != nil {
 		answer, err := r.choose("No tailored resume yet (scored below threshold). Generate one now? [y]es or [n]o", "yes", "no")
@@ -313,32 +382,63 @@ func (r *Runner) apply(ctx context.Context, it *Item) error {
 			}
 		}
 	}
-	url := it.Job.ApplyURL
-	if url == "" {
-		url = it.Job.URL
-	}
-	page, err := r.Open(ctx, url)
+	targetURL, overridden, err := r.resolveApplyURL(it)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		return err
+	}
+	var page Page
+	closePage := func() {
+		if page != nil {
+			page.Close()
+			page = nil
 		}
-		r.fail("Could not open the page: %s\nOpen it yourself: %s", job.Printable(err.Error()), job.Printable(url))
-	} else {
-		defer page.Close()
-		if err := r.fill(ctx, page, m, false); err != nil {
-			return err
+	}
+	defer closePage()
+
+	if targetURL != "" {
+		if systemBrowser && r.OpenSystem != nil {
+			if err := r.openInSystemBrowser(ctx, targetURL); err != nil {
+				return err
+			}
+		} else {
+			p, err := r.Open(ctx, targetURL)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				r.fail("Could not open the page: %s\nOpen it yourself: %s", job.Printable(err.Error()), job.Printable(targetURL))
+			} else {
+				page = p
+				if err := r.fill(ctx, page, m, false); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	r.say("Resume: %s", r.Color.Dim(resumePath(m)))
 	r.say("\nCheck every field, answer the remaining questions and submit the form yourself.")
 
-	prompt := "Did you submit it? [y]es, [n]o (keep it for later) or [s]kip this job. Answering closes the window"
-	options := []string{"yes", "no", "skip"}
-	if page != nil {
-		prompt = "Did you submit it? [y]es, [n]o (keep it for later), [f]ill current page or [s]kip this job. Answering yes/no/skip closes the window"
-		options = []string{"yes", "no", "fill", "skip"}
-	}
 	for {
+		var prompt string
+		var options []string
+		if page != nil {
+			parts := []string{"[y]es", "[n]o (keep it for later)", "[f]ill current page"}
+			options = []string{"yes", "no", "fill"}
+			if r.Draft != nil {
+				parts = append(parts, "[d]raft answers")
+				options = append(options, "draft")
+			}
+			if r.OpenSystem != nil {
+				parts = append(parts, "[b]rowser (open in default browser)")
+				options = append(options, "browser")
+			}
+			parts = append(parts, "[s]kip this job")
+			options = append(options, "skip")
+			prompt = "Did you submit it? " + formatPromptChoices(parts) + ". Answering yes/no/skip closes the window"
+		} else {
+			prompt = "Did you submit it? [y]es, [n]o (keep it for later) or [s]kip this job"
+			options = []string{"yes", "no", "skip"}
+		}
 		answer, err := r.choose(prompt, options...)
 		if err != nil {
 			return err
@@ -349,8 +449,25 @@ func (r *Runner) apply(ctx context.Context, it *Item) error {
 				return err
 			}
 			continue
+		case "draft":
+			if err := r.draft(ctx, page, it.Job); err != nil {
+				return err
+			}
+			continue
+		case "browser":
+			closePage()
+			if err := r.openInSystemBrowser(ctx, targetURL); err != nil {
+				return err
+			}
+			r.say("Resume: %s", r.Color.Dim(resumePath(m)))
+			continue
 		case "yes":
-			if err := r.Repo.RecordApplied(ctx, it.Job, r.UserID, time.Now()); err != nil {
+			appliedJob := *it.Job
+			if overridden {
+				appliedJob.ApplyURL = targetURL
+				appliedJob.URL = targetURL
+			}
+			if err := r.Repo.RecordApplied(ctx, &appliedJob, r.UserID, time.Now()); err != nil {
 				return fmt.Errorf("record the application: %w", err)
 			}
 			r.say("%s", r.Color.Green("Recorded as applied."))
@@ -359,6 +476,69 @@ func (r *Runner) apply(ctx context.Context, it *Item) error {
 		}
 		return nil
 	}
+}
+
+func formatPromptChoices(parts []string) string {
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return parts[0]
+	default:
+		return strings.Join(parts[:len(parts)-1], ", ") + " or " + parts[len(parts)-1]
+	}
+}
+
+func (r *Runner) draft(ctx context.Context, page Page, j *job.Job) error {
+	qs, err := page.ExtractQuestions(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.fail("Could not read questions from the page: %s", job.Printable(err.Error()))
+		return nil
+	}
+	if len(qs) == 0 {
+		r.say("No unanswered custom text questions found on this page.")
+		return nil
+	}
+	r.say("Found %d custom question(s); drafting answers...", len(qs))
+	answers, err := r.Draft(ctx, j, qs)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.fail("Could not draft answers: %s", job.Printable(err.Error()))
+		return nil
+	}
+	if len(answers) == 0 {
+		r.say("No answers were drafted (questions were skipped as sensitive or unsupported by your resume).")
+		return nil
+	}
+	filledIDs, err := page.FillAnswers(ctx, answers)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.fail("Could not fill drafted answers: %s", job.Printable(err.Error()))
+	}
+	filledSet := make(map[string]bool, len(filledIDs))
+	for _, id := range filledIDs {
+		filledSet[id] = true
+	}
+	for _, q := range qs {
+		ans := strings.TrimSpace(answers[q.ID])
+		if ans == "" {
+			continue
+		}
+		status := r.Color.Yellow("[not filled]")
+		if filledSet[q.ID] {
+			status = r.Color.Green("[filled]")
+		}
+		r.say("\n%s %s\n%s %s", r.Color.Bold("Q:"), job.Printable(q.Label), status, job.Printable(ans))
+	}
+	r.say("\nReview every drafted answer carefully before submitting.")
+	return nil
 }
 
 func (r *Runner) fill(ctx context.Context, page Page, m *match.Match, onDemand bool) error {

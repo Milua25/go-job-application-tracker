@@ -35,6 +35,19 @@ sources:
     pages_per_search: 1
     exclude_publishers: [LinkedIn, Indeed]
 
+  # Optional free search API (https://developer.adzuna.com/).
+  # Set ADZUNA_APP_ID and ADZUNA_APP_KEY in .env before enabling.
+  adzuna:
+    enabled: false
+    country: ca
+    max_days_old: 7
+    pages_per_search: 1
+    results_per_page: 25
+
+  # Free keyless remote tech job feeds with full descriptions.
+  remotive: true
+  himalayas: true
+
   # Optional company job boards. Use the name from the board's URL, e.g.
   # jobs.lever.co/<name>, jobs.ashbyhq.com/<name>.
   greenhouse:
@@ -100,6 +113,23 @@ sources:
     - supabase
     - temporal
     - wealthsimple
+
+  # Optional Workday career portals (<host>/<site>). No API key needed.
+  workday:
+    - adobe.wd5.myworkdayjobs.com/external_experienced
+    - nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite
+    - paypal.wd1.myworkdayjobs.com/jobs
+    - redhat.wd5.myworkdayjobs.com/jobs
+    - salesforce.wd12.myworkdayjobs.com/External_Career_Site
+    - thomsonreuters.wd5.myworkdayjobs.com/External_Career_Site
+    - workday.wd5.myworkdayjobs.com/Workday
+
+  # Optional SmartRecruiters company boards (jobs.smartrecruiters.com/<name>).
+  smartrecruiters:
+    - Canva
+    - Netskope
+    - ServiceTitan
+    - Wise
 
 match:
   # Paths are relative to this file. Git ignores both folders.

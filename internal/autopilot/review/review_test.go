@@ -22,9 +22,10 @@ import (
 )
 
 type fakeRepo struct {
-	items     []*review.Item
-	decisions map[uuid.UUID]review.Decision
-	applied   []uuid.UUID
+	items       []*review.Item
+	decisions   map[uuid.UUID]review.Decision
+	applied     []uuid.UUID
+	appliedJobs []*job.Job
 }
 
 func (f *fakeRepo) SaveMatch(context.Context, *match.Match) error { return nil }
@@ -36,22 +37,39 @@ func (f *fakeRepo) SaveDecision(_ context.Context, id uuid.UUID, d review.Decisi
 	return nil
 }
 func (f *fakeRepo) RecordApplied(_ context.Context, j *job.Job, _ uuid.UUID, _ time.Time) error {
+	copied := *j
 	f.applied = append(f.applied, j.ID)
+	f.appliedJobs = append(f.appliedJobs, &copied)
 	return nil
 }
 func (f *fakeRepo) FindUser(context.Context, string) (uuid.UUID, error) { return uuid.New(), nil }
 
 type fakePage struct {
-	res      browser.Result
-	attached string
-	closed   bool
-	refills  int
+	res       browser.Result
+	attached  string
+	closed    bool
+	refills   int
+	questions []browser.Question
+	answers   map[string]string
 }
 
 func (p *fakePage) Fill(context.Context, resume.Contact) (browser.Result, error) { return p.res, nil }
 func (p *fakePage) FillCurrent(context.Context, resume.Contact) (browser.Result, error) {
 	p.refills++
 	return p.res, nil
+}
+func (p *fakePage) ExtractQuestions(context.Context) ([]browser.Question, error) {
+	return p.questions, nil
+}
+func (p *fakePage) FillAnswers(_ context.Context, answers map[string]string) ([]string, error) {
+	p.answers = answers
+	var ids []string
+	for id, v := range answers {
+		if v != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 func (p *fakePage) AttachResume(_ context.Context, path string) error { p.attached = path; return nil }
 func (p *fakePage) Close()                                            { p.closed = true }
@@ -235,4 +253,131 @@ func TestApprove_TailorsOnDemandWhenBelowThreshold(t *testing.T) {
 	assert.Equal(t, 1, tailorCalls)
 	assert.Equal(t, []string{"edited"}, f.rendered)
 	assert.Empty(t, f.opened)
+}
+
+func TestBrowserOption_MainMenuOpensSystemBrowser(t *testing.T) {
+	f := setup(t, "b", "y")
+	var systemOpened []string
+	f.r.OpenSystem = func(_ context.Context, u string) error {
+		systemOpened = append(systemOpened, u)
+		return nil
+	}
+	require.NoError(t, f.run())
+	assert.Empty(t, f.opened)
+	assert.Equal(t, []string{"https://x.test/1/apply"}, systemOpened)
+	assert.Equal(t, review.Approved, f.repo.decisions[f.id])
+	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
+	assert.Contains(t, f.out.String(), "Opened in your default browser.")
+	assert.Contains(t, f.out.String(), "r.pdf")
+}
+
+func TestApprove_FallbackToSystemBrowserFromPrompt(t *testing.T) {
+	f := setup(t, "a", "b", "y")
+	var systemOpened []string
+	f.r.OpenSystem = func(_ context.Context, u string) error {
+		systemOpened = append(systemOpened, u)
+		return nil
+	}
+	require.NoError(t, f.run())
+	assert.Equal(t, []string{"https://x.test/1/apply"}, f.opened)
+	assert.True(t, f.page.closed)
+	assert.Equal(t, []string{"https://x.test/1/apply"}, systemOpened)
+	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
+	assert.Contains(t, f.out.String(), "Opened in your default browser.")
+}
+
+func TestUseSystemBrowserFlag(t *testing.T) {
+	f := setup(t, "a", "y")
+	var systemOpened []string
+	f.r.OpenSystem = func(_ context.Context, u string) error {
+		systemOpened = append(systemOpened, u)
+		return nil
+	}
+	f.r.UseSystemBrowser = true
+	require.NoError(t, f.run())
+	assert.Empty(t, f.opened)
+	assert.Equal(t, []string{"https://x.test/1/apply"}, systemOpened)
+	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
+}
+
+func TestBrowserOption_FailureStillAllowsConfirm(t *testing.T) {
+	f := setup(t, "b", "y")
+	f.r.OpenSystem = func(context.Context, string) error { return errors.New("no launcher") }
+	require.NoError(t, f.run())
+	assert.Contains(t, f.out.String(), "Open it yourself: https://x.test/1/apply")
+	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
+}
+
+func TestApprove_EnterKeepsSavedURL(t *testing.T) {
+	f := setup(t, "a", "y")
+	f.r.AskOptional = func(string) (string, error) { return "", nil }
+	require.NoError(t, f.run())
+	assert.Equal(t, []string{"https://x.test/1/apply"}, f.opened)
+	require.Len(t, f.repo.appliedJobs, 1)
+	assert.Equal(t, "https://x.test/1", f.repo.appliedJobs[0].URL)
+}
+
+func TestApprove_CustomURLOverridesOpenAndRecord(t *testing.T) {
+	f := setup(t, "a", "y")
+	inputs := []string{"not-a-url", "https://job-boards.greenhouse.io/acme/jobs/999"}
+	f.r.AskOptional = func(string) (string, error) {
+		v := inputs[0]
+		inputs = inputs[1:]
+		return v, nil
+	}
+	require.NoError(t, f.run())
+	assert.Contains(t, f.out.String(), "Please paste a full http:// or https:// URL")
+	assert.Equal(t, []string{"https://job-boards.greenhouse.io/acme/jobs/999"}, f.opened)
+	require.Len(t, f.repo.appliedJobs, 1)
+	assert.Equal(t, "https://job-boards.greenhouse.io/acme/jobs/999", f.repo.appliedJobs[0].URL)
+	assert.Equal(t, "https://job-boards.greenhouse.io/acme/jobs/999", f.repo.appliedJobs[0].ApplyURL)
+}
+
+func TestApprove_CustomURLUsedInBrowserFallback(t *testing.T) {
+	f := setup(t, "a", "b", "y")
+	custom := "https://jobs.ashbyhq.com/acme/123"
+	f.r.AskOptional = func(string) (string, error) { return custom, nil }
+	var systemOpened []string
+	f.r.OpenSystem = func(_ context.Context, u string) error {
+		systemOpened = append(systemOpened, u)
+		return nil
+	}
+	require.NoError(t, f.run())
+	assert.Equal(t, []string{custom}, f.opened)
+	assert.True(t, f.page.closed)
+	assert.Equal(t, []string{custom}, systemOpened)
+	require.Len(t, f.repo.appliedJobs, 1)
+	assert.Equal(t, custom, f.repo.appliedJobs[0].URL)
+}
+
+func TestApprove_DraftAnswersOnDemand(t *testing.T) {
+	f := setup(t, "a", "d", "y")
+	f.page.questions = []browser.Question{
+		{ID: "q1", Label: "Why do you want to join Acme?", Multiline: true},
+	}
+	draftCalls := 0
+	f.r.Draft = func(_ context.Context, _ *job.Job, qs []browser.Question) (map[string]string, error) {
+		draftCalls++
+		require.Len(t, qs, 1)
+		return map[string]string{"q1": "I build reliable Kubernetes platforms."}, nil
+	}
+	require.NoError(t, f.run())
+	assert.Equal(t, 1, draftCalls)
+	assert.Equal(t, map[string]string{"q1": "I build reliable Kubernetes platforms."}, f.page.answers)
+	assert.Contains(t, f.out.String(), "Why do you want to join Acme?")
+	assert.Contains(t, f.out.String(), "I build reliable Kubernetes platforms.")
+	assert.Contains(t, f.out.String(), "[filled]")
+	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
+}
+
+func TestApprove_DraftAnswersWhenNoneFound(t *testing.T) {
+	f := setup(t, "a", "d", "n")
+	draftCalls := 0
+	f.r.Draft = func(context.Context, *job.Job, []browser.Question) (map[string]string, error) {
+		draftCalls++
+		return nil, nil
+	}
+	require.NoError(t, f.run())
+	assert.Equal(t, 0, draftCalls)
+	assert.Contains(t, f.out.String(), "No unanswered custom text questions found")
 }

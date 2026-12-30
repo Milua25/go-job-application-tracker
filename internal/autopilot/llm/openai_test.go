@@ -178,3 +178,28 @@ func TestOpenAITailor(t *testing.T) {
 	assert.Equal(t, "resume_tailor", format["name"])
 	assert.Equal(t, true, format["strict"])
 }
+
+func TestOpenAI_DraftAnswers(t *testing.T) {
+	c, payloads, _ := fakeOpenAI(t, "gpt-5.2-codex", "medium", openAICompleted(`{"answers":[{"id":"q1","answer":"I built Kubernetes platforms."}]}`))
+
+	// Empty question list makes no API call.
+	none, err := c.DraftAnswers(context.Background(), Request{Resume: "[L1] Engineer"}, nil)
+	require.NoError(t, err)
+	assert.Nil(t, none)
+	assert.Empty(t, *payloads)
+
+	qs := []ApplicationQuestion{{ID: "q1", Question: "Why Acme?", Multiline: true}}
+	got, err := c.DraftAnswers(context.Background(), Request{Resume: "[L1] Built Kubernetes", Job: "SRE at Acme"}, qs)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "q1", got[0].ID)
+	assert.Equal(t, "I built Kubernetes platforms.", got[0].Answer)
+
+	require.Len(t, *payloads, 1)
+	format := (*payloads)[0]["text"].(map[string]any)["format"].(map[string]any)
+	assert.Equal(t, "application_answers", format["name"])
+	assert.Equal(t, true, format["strict"])
+	assert.Contains(t, (*payloads)[0]["instructions"].(string), "<resume>")
+	assert.Contains(t, (*payloads)[0]["input"].(string), "Why Acme?")
+	assert.Greater(t, c.Usage().Output, int64(0))
+}

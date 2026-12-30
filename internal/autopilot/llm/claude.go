@@ -54,6 +54,23 @@ func (c *Claude) Tailor(ctx context.Context, r Request, s *Score) ([]resume.Edit
 	return out.Lines, err
 }
 
+func (c *Claude) DraftAnswers(ctx context.Context, r Request, questions []ApplicationQuestion) ([]ApplicationAnswer, error) {
+	if len(questions) == 0 {
+		return nil, nil
+	}
+	user, err := draftUserMessage(r, questions)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Answers []ApplicationAnswer `json:"answers"`
+	}
+	err = c.ask(ctx, draftPrompt, r.Resume, user, draftSchema, &out, func() error {
+		return validateDraft(out.Answers, questions)
+	})
+	return out.Answers, err
+}
+
 func (c *Claude) ask(ctx context.Context, system, resumeText, user string, schema map[string]any, out any, valid func() error) error {
 	params := anthropic.BetaMessageNewParams{
 		Model:     anthropic.Model(c.model),

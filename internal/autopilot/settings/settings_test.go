@@ -89,4 +89,21 @@ func TestLoad_RejectsMistakes(t *testing.T) {
 	assert.Error(t, err, "unknown key")
 	_, err = settings.Load(write(t, "sources: {jsearch: {enabled: true, country: ca, date_posted: yesterday, pages_per_search: 1}}", ""))
 	assert.ErrorContains(t, err, "date_posted")
+	_, err = settings.Load(write(t, "sources: {adzuna: {enabled: true, country: canada}}", ""))
+	assert.ErrorContains(t, err, "adzuna.country")
+	_, err = settings.Load(write(t, "sources: {workday: [evil.example/jobs]}", ""))
+	assert.ErrorContains(t, err, "myworkdayjobs.com")
+}
+
+func TestLoad_AdzunaEnvKeys(t *testing.T) {
+	os.Unsetenv("ADZUNA_APP_ID")
+	os.Unsetenv("ADZUNA_APP_KEY")
+	t.Cleanup(func() {
+		os.Unsetenv("ADZUNA_APP_ID")
+		os.Unsetenv("ADZUNA_APP_KEY")
+	})
+	s, err := settings.Load(write(t, "sources: {adzuna: {enabled: true}}", "ADZUNA_APP_ID=myid\nADZUNA_APP_KEY=mykey\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "myid", s.AdzunaAppID)
+	assert.Equal(t, "mykey", s.AdzunaAppKey)
 }

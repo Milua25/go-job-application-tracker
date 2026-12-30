@@ -39,7 +39,9 @@ func runFind(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(s.Search.Roles) == 0 || s.Search.Location == "" {
 		return errors.New("config needs at least one search role and a location")
 	}
-	sources := buildSources(s)
+	f := s.Filter
+	filter := job.NewFilter(f.TitleAny, f.SeniorityAny, f.LocationAny, f.RemoteLocationAny)
+	sources := buildSources(s, filter)
 	if len(sources) == 0 {
 		return errors.New("no job sources are enabled in the config")
 	}
@@ -54,8 +56,6 @@ func runFind(ctx context.Context, args []string, out, errOut io.Writer) error {
 		Roles: s.Search.Roles, Keywords: s.Search.Keywords,
 		Location: s.Search.Location, IncludeRemote: s.Search.IncludeRemote,
 	}
-	f := s.Filter
-	filter := job.NewFilter(f.TitleAny, f.SeniorityAny, f.LocationAny, f.RemoteLocationAny)
 	return find(ctx, sources, q, filter, st, out)
 }
 
@@ -88,7 +88,7 @@ func applyOverrides(s *settings.Settings, role, keywords, location string) {
 	}
 }
 
-func buildSources(s *settings.Settings) []source.JobSource {
+func buildSources(s *settings.Settings, filter job.Filter) []source.JobSource {
 	c := source.NewHTTPClient()
 	var out []source.JobSource
 	if j := s.Sources.JSearch; j.Enabled {
@@ -96,6 +96,22 @@ func buildSources(s *settings.Settings) []source.JobSource {
 			Country: j.Country, DatePosted: j.DatePosted,
 			PagesPerSearch: j.PagesPerSearch, ExcludePublishers: j.ExcludePublishers,
 		}))
+	}
+	if a := s.Sources.Adzuna; a.Enabled {
+		out = append(out, source.NewAdzuna(c, s.AdzunaAppID, s.AdzunaAppKey, source.AdzunaOptions{
+			Country: a.Country, MaxDaysOld: a.MaxDaysOld,
+			PagesPerSearch: a.PagesPerSearch, ResultsPerPage: a.ResultsPerPage,
+		}))
+	}
+	if s.Sources.Remotive {
+		out = append(out, source.NewRemotive(c))
+	}
+	if s.Sources.Himalayas {
+		country := s.Sources.JSearch.Country
+		if country == "" {
+			country = "CA"
+		}
+		out = append(out, source.NewHimalayas(c, country))
 	}
 	if len(s.Sources.Greenhouse) > 0 {
 		out = append(out, source.NewGreenhouse(c, s.Sources.Greenhouse))
@@ -108,6 +124,12 @@ func buildSources(s *settings.Settings) []source.JobSource {
 	}
 	if len(s.Sources.Ashby) > 0 {
 		out = append(out, source.NewAshby(c, s.Sources.Ashby))
+	}
+	if len(s.Sources.Workday) > 0 {
+		out = append(out, source.NewWorkday(c, s.Sources.Workday, filter.Match))
+	}
+	if len(s.Sources.SmartRecruiters) > 0 {
+		out = append(out, source.NewSmartRecruiters(c, s.Sources.SmartRecruiters, filter.Match))
 	}
 	return out
 }

@@ -58,6 +58,21 @@ func (p *prompter) line(label string) (string, error) {
 	}
 }
 
+func (p *prompter) optionalLine(label string) (string, error) {
+	fmt.Fprintf(p.out, "%s: ", label)
+	s, err := p.readLine()
+	if p.ctx.Err() != nil {
+		return "", p.ctx.Err()
+	}
+	if s = strings.TrimSpace(s); s != "" {
+		return s, nil
+	}
+	if err != nil {
+		return "", errors.New("no more input")
+	}
+	return "", nil
+}
+
 func (p *prompter) paste() (string, error) {
 	fmt.Fprintf(p.out, "Paste the full job description, then type %s on its own line:\n", pasteEnd)
 	defer allowLongLines(p.raw)()

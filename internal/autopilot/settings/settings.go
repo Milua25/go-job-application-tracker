@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Milua25/go-job-application-tracker/internal/autopilot/source"
 	"github.com/Milua25/go-job-application-tracker/internal/config"
 	"github.com/joho/godotenv"
 	"gopkg.in/yaml.v3"
@@ -24,6 +25,8 @@ type Settings struct {
 
 	DB            config.DbConfig `yaml:"-"`
 	JSearchAPIKey string          `yaml:"-"`
+	AdzunaAppID   string          `yaml:"-"`
+	AdzunaAppKey  string          `yaml:"-"`
 
 	OpenAIAPIKey    string `yaml:"-"`
 	AnthropicAPIKey string `yaml:"-"`
@@ -58,11 +61,24 @@ type Filter struct {
 }
 
 type Sources struct {
-	JSearch    JSearch  `yaml:"jsearch"`
-	Greenhouse []string `yaml:"greenhouse"`
-	Lever      []string `yaml:"lever"`
-	LeverEU    []string `yaml:"lever_eu"`
-	Ashby      []string `yaml:"ashby"`
+	JSearch         JSearch  `yaml:"jsearch"`
+	Adzuna          Adzuna   `yaml:"adzuna"`
+	Remotive        bool     `yaml:"remotive"`
+	Himalayas       bool     `yaml:"himalayas"`
+	Greenhouse      []string `yaml:"greenhouse"`
+	Lever           []string `yaml:"lever"`
+	LeverEU         []string `yaml:"lever_eu"`
+	Ashby           []string `yaml:"ashby"`
+	Workday         []string `yaml:"workday"`
+	SmartRecruiters []string `yaml:"smartrecruiters"`
+}
+
+type Adzuna struct {
+	Enabled        bool   `yaml:"enabled"`
+	Country        string `yaml:"country"`
+	MaxDaysOld     int    `yaml:"max_days_old"`
+	PagesPerSearch int    `yaml:"pages_per_search"`
+	ResultsPerPage int    `yaml:"results_per_page"`
 }
 
 type JSearch struct {
@@ -88,10 +104,15 @@ func Load(path string) (*Settings, error) {
 		return nil, fmt.Errorf("could not parse %s", envPath)
 	}
 
-	s := Settings{Match: Match{
-		Resume: "resume/master.md", Profile: "resume/profile.yaml", OutputDir: "output",
-		Effort: "medium", Threshold: 70, MaxJobsPerRun: 20,
-	}}
+	s := Settings{
+		Sources: Sources{
+			Adzuna: Adzuna{Country: "ca", MaxDaysOld: 7, PagesPerSearch: 1, ResultsPerPage: 25},
+		},
+		Match: Match{
+			Resume: "resume/master.md", Profile: "resume/profile.yaml", OutputDir: "output",
+			Effort: "medium", Threshold: 70, MaxJobsPerRun: 20,
+		},
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&s); err != nil {
@@ -139,6 +160,8 @@ func Load(path string) (*Settings, error) {
 		DefaultTimeoutDuration: 60,
 	}
 	s.JSearchAPIKey = strings.TrimSpace(os.Getenv("JSEARCH_API_KEY"))
+	s.AdzunaAppID = strings.TrimSpace(os.Getenv("ADZUNA_APP_ID"))
+	s.AdzunaAppKey = strings.TrimSpace(os.Getenv("ADZUNA_APP_KEY"))
 	s.OpenAIAPIKey = strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
 	s.AnthropicAPIKey = strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
 	s.UserEmail = strings.TrimSpace(os.Getenv("AUTOPILOT_USER_EMAIL"))
@@ -169,17 +192,36 @@ func (s *Settings) validate() error {
 		return errors.New("match.max_jobs_per_run must be at least 1")
 	}
 	j := s.Sources.JSearch
-	if !j.Enabled {
-		return nil
+	if j.Enabled {
+		if len(j.Country) != 2 {
+			return errors.New("sources.jsearch.country must be a two-letter country code")
+		}
+		if !slices.Contains([]string{"all", "today", "3days", "week", "month"}, j.DatePosted) {
+			return errors.New("sources.jsearch.date_posted must be all, today, 3days, week or month")
+		}
+		if j.PagesPerSearch < 1 || j.PagesPerSearch > 20 {
+			return errors.New("sources.jsearch.pages_per_search must be between 1 and 20")
+		}
 	}
-	if len(j.Country) != 2 {
-		return errors.New("sources.jsearch.country must be a two-letter country code")
+	a := s.Sources.Adzuna
+	if a.Enabled {
+		if len(a.Country) != 2 {
+			return errors.New("sources.adzuna.country must be a two-letter country code")
+		}
+		if a.MaxDaysOld < 0 || a.MaxDaysOld > 365 {
+			return errors.New("sources.adzuna.max_days_old must be between 0 and 365")
+		}
+		if a.PagesPerSearch < 1 || a.PagesPerSearch > 20 {
+			return errors.New("sources.adzuna.pages_per_search must be between 1 and 20")
+		}
+		if a.ResultsPerPage < 1 || a.ResultsPerPage > 50 {
+			return errors.New("sources.adzuna.results_per_page must be between 1 and 50")
+		}
 	}
-	if !slices.Contains([]string{"all", "today", "3days", "week", "month"}, j.DatePosted) {
-		return errors.New("sources.jsearch.date_posted must be all, today, 3days, week or month")
-	}
-	if j.PagesPerSearch < 1 || j.PagesPerSearch > 20 {
-		return errors.New("sources.jsearch.pages_per_search must be between 1 and 20")
+	for _, b := range s.Sources.Workday {
+		if _, _, _, err := source.ParseWorkdayBoard(b); err != nil {
+			return err
+		}
 	}
 	return nil
 }
