@@ -153,15 +153,8 @@ func (r *Runner) one(ctx context.Context, it *Item, canPrev bool) error {
 	r.refreshPDF(ctx, it.Match)
 	r.show(it)
 	for {
-		canBrowser := r.OpenSystem != nil && !r.UseSystemBrowser
-		parts := []string{"[a]pprove"}
-		options := []string{"approve"}
-		if canBrowser {
-			parts = append(parts, "[b]rowser")
-			options = append(options, "browser")
-		}
-		parts = append(parts, "[s]kip")
-		options = append(options, "skip")
+		parts := []string{"[a]pprove", "[s]kip"}
+		options := []string{"approve", "skip"}
 		if it.Match.ResumeMDPath == "" && r.Tailor != nil {
 			parts = append(parts, "[t]ailor resume")
 			options = append(options, "tailor")
@@ -183,12 +176,6 @@ func (r *Runner) one(ctx context.Context, it *Item, canPrev bool) error {
 		switch answer {
 		case "approve":
 			err := r.apply(ctx, it, r.UseSystemBrowser)
-			if errors.Is(err, errBack) {
-				continue
-			}
-			return err
-		case "browser":
-			err := r.apply(ctx, it, true)
 			if errors.Is(err, errBack) {
 				continue
 			}

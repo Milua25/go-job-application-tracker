@@ -255,22 +255,6 @@ func TestApprove_TailorsOnDemandWhenBelowThreshold(t *testing.T) {
 	assert.Empty(t, f.opened)
 }
 
-func TestBrowserOption_MainMenuOpensSystemBrowser(t *testing.T) {
-	f := setup(t, "b", "y")
-	var systemOpened []string
-	f.r.OpenSystem = func(_ context.Context, u string) error {
-		systemOpened = append(systemOpened, u)
-		return nil
-	}
-	require.NoError(t, f.run())
-	assert.Empty(t, f.opened)
-	assert.Equal(t, []string{"https://x.test/1/apply"}, systemOpened)
-	assert.Equal(t, review.Approved, f.repo.decisions[f.id])
-	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
-	assert.Contains(t, f.out.String(), "Opened in your default browser.")
-	assert.Contains(t, f.out.String(), "r.pdf")
-}
-
 func TestApprove_FallbackToSystemBrowserFromPrompt(t *testing.T) {
 	f := setup(t, "a", "b", "y")
 	var systemOpened []string
@@ -301,8 +285,9 @@ func TestUseSystemBrowserFlag(t *testing.T) {
 }
 
 func TestBrowserOption_FailureStillAllowsConfirm(t *testing.T) {
-	f := setup(t, "b", "y")
+	f := setup(t, "a", "y")
 	f.r.OpenSystem = func(context.Context, string) error { return errors.New("no launcher") }
+	f.r.UseSystemBrowser = true
 	require.NoError(t, f.run())
 	assert.Contains(t, f.out.String(), "Open it yourself: https://x.test/1/apply")
 	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
