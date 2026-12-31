@@ -483,3 +483,83 @@ func TestSystemBrowser_CopiesResumeRevealsAndDraftsManual(t *testing.T) {
 	assert.Contains(t, f.out.String(), "jordan@example.com")
 	assert.Contains(t, f.out.String(), "Drafted answer copied to clipboard")
 }
+
+type fakeBridge struct {
+	connected bool
+	fillCalls int
+	qs        []browser.Question
+	answers   map[string]string
+}
+
+func (b *fakeBridge) Connected() bool { return b.connected }
+func (b *fakeBridge) Fill(context.Context, resume.Contact) (browser.Result, error) {
+	b.fillCalls++
+	return browser.Result{Supported: true, Filled: []string{"email", "EEO (gender)"}}, nil
+}
+func (b *fakeBridge) ExtractQuestions(context.Context) ([]browser.Question, error) {
+	return b.qs, nil
+}
+func (b *fakeBridge) FillAnswers(_ context.Context, answers map[string]string) ([]string, error) {
+	b.answers = answers
+	var ids []string
+	for id := range answers {
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+func TestApprove_AutoDraftsOnOpenWhenEnabled(t *testing.T) {
+	f := setup(t, "a", "y")
+	f.r.AutoDraft = true
+	f.page.questions = []browser.Question{{ID: "q1", Label: "Cover letter", Multiline: true}}
+	draftCalls := 0
+	f.r.Draft = func(_ context.Context, _ *job.Job, qs []browser.Question) (map[string]string, error) {
+		draftCalls++
+		return map[string]string{"q1": "Short cover note."}, nil
+	}
+	require.NoError(t, f.run())
+	assert.Equal(t, 1, draftCalls)
+	assert.Equal(t, map[string]string{"q1": "Short cover note."}, f.page.answers)
+	assert.Contains(t, f.out.String(), "Short cover note.")
+
+	// When no custom questions exist, AutoDraft spends 0 LLM calls and stays quiet.
+	f = setup(t, "a", "n")
+	f.r.AutoDraft = true
+	draftCalls = 0
+	f.r.Draft = func(context.Context, *job.Job, []browser.Question) (map[string]string, error) {
+		draftCalls++
+		return nil, nil
+	}
+	require.NoError(t, f.run())
+	assert.Equal(t, 0, draftCalls)
+	assert.NotContains(t, f.out.String(), "No unanswered custom text questions")
+}
+
+func TestSystemBrowser_BridgeFillAndDraft(t *testing.T) {
+	f := setup(t, "a", "b", "f", "y")
+	bridge := &fakeBridge{
+		connected: true,
+		qs:        []browser.Question{{ID: "0:q1", Label: "Why us?", Multiline: true}},
+	}
+	f.r.OpenSystem = func(context.Context, string) error { return nil }
+	f.r.Bridge = bridge
+	f.r.AutoDraft = true
+	f.r.Draft = func(context.Context, *job.Job, []browser.Question) (map[string]string, error) {
+		return map[string]string{"0:q1": "Great SRE mission."}, nil
+	}
+	require.NoError(t, f.run())
+	assert.Equal(t, 1, bridge.fillCalls)
+	assert.Equal(t, map[string]string{"0:q1": "Great SRE mission."}, bridge.answers)
+	assert.Contains(t, f.out.String(), "Filled in active Chrome tab: EEO (gender), email.")
+	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
+}
+
+func TestSystemBrowser_BridgeDisconnectedShowsHint(t *testing.T) {
+	f := setup(t, "a", "b", "f", "n")
+	bridge := &fakeBridge{connected: false}
+	f.r.OpenSystem = func(context.Context, string) error { return nil }
+	f.r.Bridge = bridge
+	require.NoError(t, f.run())
+	assert.Equal(t, 0, bridge.fillCalls)
+	assert.Contains(t, f.out.String(), "extensions/autopilot-chrome/")
+}

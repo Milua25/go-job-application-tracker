@@ -18,6 +18,9 @@ type Contact struct {
 	YearsExperience, NoticePeriod             string
 	WorkAuthCanada, WorkAuthUS                string
 	RequiresSponsorship                       string
+	WillingToRelocate                         string
+	ReferralSource, SalaryExpectation         string
+	EEOOptOut                                 bool
 }
 
 var (

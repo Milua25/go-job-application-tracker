@@ -311,9 +311,12 @@ type fakeAppRepo struct {
 	apps         []store.Application
 	counts       map[string]int64
 	statusCounts []store.StatusCount
+	dailyCounts  []store.DailyCount
+	todayCount   int64
+	weekCount    int64
 }
 
-func (f *fakeAppRepo) ListApplications(context.Context, uuid.UUID, string, int) ([]store.Application, error) {
+func (f *fakeAppRepo) ListApplications(context.Context, uuid.UUID, string, *time.Time, int) ([]store.Application, error) {
 	return f.apps, nil
 }
 
@@ -325,17 +328,26 @@ func (f *fakeAppRepo) StatusCounts(context.Context, uuid.UUID) ([]store.StatusCo
 	return f.statusCounts, nil
 }
 
+func (f *fakeAppRepo) DailyCounts(context.Context, uuid.UUID, int) ([]store.DailyCount, error) {
+	return f.dailyCounts, nil
+}
+
+func (f *fakeAppRepo) AppliedCounts(context.Context, uuid.UUID, time.Time, time.Time) (int64, int64, error) {
+	return f.todayCount, f.weekCount, nil
+}
+
 func TestApplications(t *testing.T) {
 	userID := uuid.New()
+	today := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
 	var out bytes.Buffer
 
 	empty := &fakeAppRepo{counts: map[string]int64{"undecided": 3}}
-	require.NoError(t, listApplications(context.Background(), empty, userID, "", 0, 70, &out))
+	require.NoError(t, listApplications(context.Background(), empty, userID, "", nil, 0, 70, today, &out))
 	assert.Contains(t, out.String(), "No applications recorded yet.")
 	assert.Contains(t, out.String(), "Pipeline: 0 applied, 0 approved, 3 undecided, 0 skipped")
 
 	out.Reset()
-	require.NoError(t, listApplications(context.Background(), empty, userID, "Offer", 0, 70, &out))
+	require.NoError(t, listApplications(context.Background(), empty, userID, "Offer", nil, 0, 70, today, &out))
 	assert.Contains(t, out.String(), `No applications with status "Offer".`)
 
 	at := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
@@ -356,15 +368,48 @@ func TestApplications(t *testing.T) {
 			{Status: "Applied", Count: 1},
 			{Status: "Phone Screen", Count: 1},
 		},
+		todayCount: 1,
+		weekCount:  5,
 	}
 	out.Reset()
-	require.NoError(t, listApplications(context.Background(), populated, userID, "", 0, 70, &out))
-	for _, want := range []string{"ID", "DATE", "STATUS", "SCORE", "COMPANY", "TITLE", "URL", "2026-12-30", "Applied", "88", "1Password", "Senior SRE", "Phone Screen", "2 applications.", "Statuses: 1 Applied, 1 Phone Screen", "Pipeline: 2 applied, 1 approved, 4 undecided, 3 skipped"} {
+	require.NoError(t, listApplications(context.Background(), populated, userID, "", nil, 0, 70, today, &out))
+	for _, want := range []string{"ID", "DATE", "STATUS", "SCORE", "COMPANY", "TITLE", "URL", "2026-12-30", "Applied", "88", "1Password", "Senior SRE", "Phone Screen", "2 applications.", "Activity: 1 today, 5 in last 7 days", "Statuses: 1 Applied, 1 Phone Screen", "Pipeline: 2 applied, 1 approved, 4 undecided, 3 skipped"} {
 		assert.Contains(t, out.String(), want)
 	}
 
 	assert.ErrorIs(t, runApplications(context.Background(), []string{"extra"}, io.Discard, io.Discard), errUsage)
 	assert.ErrorIs(t, runApplications(context.Background(), []string{"--limit", "-1"}, io.Discard, io.Discard), errUsage)
+	assert.ErrorIs(t, runApplications(context.Background(), []string{"--today", "--daily"}, io.Discard, io.Discard), errUsage)
+	assert.ErrorIs(t, runApplications(context.Background(), []string{"--daily", "--status", "Applied"}, io.Discard, io.Discard), errUsage)
+}
+
+func TestApplications_TodayAndDaily(t *testing.T) {
+	userID := uuid.New()
+	today := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	yesterday := today.AddDate(0, 0, -1)
+	var out bytes.Buffer
+
+	empty := &fakeAppRepo{}
+	require.NoError(t, listApplications(context.Background(), empty, userID, "", &today, 0, 70, today, &out))
+	assert.Contains(t, out.String(), "No applications recorded today.")
+
+	out.Reset()
+	require.NoError(t, showDailyCounts(context.Background(), empty, userID, 0, today, &out))
+	assert.Contains(t, out.String(), "No dated applications recorded yet.")
+
+	repo := &fakeAppRepo{
+		dailyCounts: []store.DailyCount{
+			{Day: today, Count: 4},
+			{Day: yesterday, Count: 3},
+		},
+		todayCount: 4,
+		weekCount:  7,
+	}
+	out.Reset()
+	require.NoError(t, showDailyCounts(context.Background(), repo, userID, 14, today, &out))
+	for _, want := range []string{"DATE", "APPLIED", "2026-12-31 (Thu) (today)", "4", "2026-12-30 (Wed)", "3", "Activity: 4 today, 7 in last 7 days"} {
+		assert.Contains(t, out.String(), want)
+	}
 }
 
 func TestPrompter_OptionalLine(t *testing.T) {

@@ -154,3 +154,9 @@ browser:
   # logins (e.g. Workday) stay signed in across runs. Set to "" for a fresh
   # temporary profile each session.
   profile_dir: ~/.autopilot-chrome
+  # Automatically draft answers for unanswered custom text questions after
+  # deterministic autofill (uses LLM tokens only when questions exist).
+  auto_draft: false
+  # Localhost-only port for the optional Chrome extension bridge used when
+  # pressing [f] or [d] after [b]rowser. Set to 0 to disable.
+  bridge_port: 48271

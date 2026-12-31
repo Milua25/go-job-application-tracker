@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -103,12 +104,26 @@ func runReview(ctx context.Context, args []string, in io.Reader, out, errOut io.
 	sess := browser.NewSession(ctx, s.Browser.ProfileDir)
 	defer sess.Close()
 
+	var bridge review.SystemBridge
+	if s.Browser.BridgePort > 0 {
+		extDir := filepath.Join(filepath.Dir(*configPath), "extensions", "autopilot-chrome")
+		b, err := browser.StartBridge(ctx, s.Browser.BridgePort, extDir)
+		if err != nil {
+			fmt.Fprintln(errOut, style.For(errOut).Yellow("warning:"), "local Chrome extension bridge unavailable:", job.Printable(err.Error()))
+		} else {
+			defer b.Close()
+			bridge = b
+		}
+	}
+
 	p := newPrompter(ctx, in, out)
 	r := &review.Runner{
 		Repo: st, UserID: userID, Contact: master.Contact().MergeProfile(profile), ResumeHash: master.Hash,
 		RenderPDF: resume.RenderPDF, EditFile: editFile, Tailor: tailor, Draft: draft, Ask: p.line, AskOptional: p.optionalLine, Out: out,
 		Color: style.For(out), Threshold: s.Match.Threshold,
 		OpenSystem:       browser.OpenSystem,
+		Bridge:           bridge,
+		AutoDraft:        s.Browser.AutoDraft,
 		IsDirectATS:      browser.IsDirectATSURL,
 		CopyClipboard:    browser.CopyToClipboard,
 		RevealFile:       browser.RevealFile,

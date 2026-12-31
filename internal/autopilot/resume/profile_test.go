@@ -50,6 +50,11 @@ requires_sponsorship: no
 	require.NoError(t, os.WriteFile(badBool, []byte("work_auth_canada: maybe\n"), 0o600))
 	_, err = LoadProfile(badBool)
 	assert.ErrorContains(t, err, "work_auth_canada")
+
+	badRelocate := filepath.Join(dir, "badrelocate.yaml")
+	require.NoError(t, os.WriteFile(badRelocate, []byte("willing_to_relocate: maybe\n"), 0o600))
+	_, err = LoadProfile(badRelocate)
+	assert.ErrorContains(t, err, "willing_to_relocate")
 }
 
 func TestMergeProfile(t *testing.T) {
@@ -65,6 +70,10 @@ func TestMergeProfile(t *testing.T) {
 		CurrentCompany:      "OpenText",
 		WorkAuthCanada:      "yes",
 		RequiresSponsorship: "no",
+		WillingToRelocate:   "yes",
+		ReferralSource:      "Online job board",
+		SalaryExpectation:   "$180,000 CAD",
+		EEOOptOut:           true,
 	})
 	assert.Equal(t, "Ayo Ademilua", merged.FullName)
 	assert.Equal(t, "Ayo", merged.FirstName)
@@ -75,4 +84,8 @@ func TestMergeProfile(t *testing.T) {
 	assert.Equal(t, "OpenText", merged.CurrentCompany)
 	assert.Equal(t, "yes", merged.WorkAuthCanada)
 	assert.Equal(t, "no", merged.RequiresSponsorship)
+	assert.Equal(t, "yes", merged.WillingToRelocate)
+	assert.Equal(t, "Online job board", merged.ReferralSource)
+	assert.Equal(t, "$180,000 CAD", merged.SalaryExpectation)
+	assert.True(t, merged.EEOOptOut)
 }

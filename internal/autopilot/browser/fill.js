@@ -1,4 +1,4 @@
-function ({ values, selectors, yesNo, country }) {
+function ({ values, selectors, yesNo, country, eeoOptOut }) {
   // Fields without a fixed ID are matched by their whole label, so a question
   // that only mentions LinkedIn or location is left alone.
   const labels = {
@@ -12,6 +12,8 @@ function ({ values, selectors, yesNo, country }) {
     "current title": /^(current )?(job )?title$/i,
     "years of experience": /^years of (relevant )?experience$/i,
     "notice period": /^notice period$/i,
+    "referral source": /^how did you hear about (us|this (role|position|job|opportunity))\??$|^(referral|application) source$/i,
+    "salary expectation": /\b(salary|compensation|pay)\b.*\b(expectation|expected|desired|requirement|range)\b|^(desired|expected)\s+(salary|compensation|pay)\??$/i,
     LinkedIn: /^linkedin( profile)?( url| link)?$/i,
     GitHub: /^github( profile)?( url| link)?$/i,
     website: /^(personal )?(website|portfolio)( url| link)?$/i,
@@ -33,7 +35,19 @@ function ({ values, selectors, yesNo, country }) {
       label: "sponsorship",
       pattern: /\b(require|need)\b.*\bspons?orship\b/i,
     },
+    willingToRelocate: {
+      label: "relocation",
+      pattern: /\b(willing|open|able)\b.*\brelocat(e|ion)\b|\bopen to relocating\b/i,
+    },
   };
+  const eeoQuestions = [
+    { label: "EEO (gender)", pattern: /\b(gender|sex)\b/i },
+    { label: "EEO (race)", pattern: /\b(race|ethnic|ethnicity|hispanic|latino)\b/i },
+    { label: "EEO (veteran)", pattern: /\bveteran\b/i },
+    { label: "EEO (disability)", pattern: /\bdisabilit(y|ies)\b/i },
+    { label: "EEO (orientation)", pattern: /\bsexual orientation\b/i },
+  ];
+  const eeoOptOutRe = /\b(prefer not to|decline to|do not wish|don'?t wish|choose not to|not to self[- ]identify|not to disclose)\b/i;
 
   const cleanText = (s) => (s || "").replace(/[*✱]/g, "").replace(/\s+/g, " ").trim();
   const labelOf = (el) => {
@@ -211,6 +225,66 @@ function ({ values, selectors, yesNo, country }) {
       }
     }
     if (matched) continue;
+  }
+
+  // Referral source <select> when explicitly configured in profile.yaml.
+  const referralVal = ((values || {})["referral source"] || "").trim();
+  if (referralVal) {
+    const sel = selects.find((s) => labels["referral source"].test(questionTextOf(s)));
+    if (sel) {
+      if (sel.value.trim() === "") {
+        const want = referralVal.toLowerCase();
+        const opt = [...sel.options].find(
+          (o) => o.value.trim() !== "" && cleanText(o.textContent).toLowerCase().includes(want)
+        );
+        if (opt) setNativeValue(HTMLSelectElement.prototype, sel, opt.value);
+      }
+      if (sel.value.trim() !== "") filled.push("referral source");
+    }
+  }
+
+  // Optional EEO / demographics opt-out ("Prefer not to say" / "Decline to self-identify").
+  if (eeoOptOut) {
+    const containers = [...document.querySelectorAll("fieldset, [role='radiogroup'], .application-question, .field, [data-field-path]")];
+    for (const meta of eeoQuestions) {
+      const sel = selects.find((s) => meta.pattern.test(questionTextOf(s)));
+      if (sel) {
+        if (sel.value.trim() === "") {
+          const opt = [...sel.options].find((o) => o.value.trim() !== "" && eeoOptOutRe.test(cleanText(o.textContent)));
+          if (opt) setNativeValue(HTMLSelectElement.prototype, sel, opt.value);
+        }
+        if (sel.value.trim() !== "") filled.push(meta.label);
+        continue;
+      }
+      for (const box of containers) {
+        const heading = box.querySelector("legend, label, .label, [data-automation-id='formLabel']");
+        const qText = cleanText(heading ? heading.textContent : box.getAttribute("aria-label"));
+        if (!qText || !meta.pattern.test(qText)) continue;
+
+        const radios = [...box.querySelectorAll("input[type='radio']")].filter(visible);
+        if (radios.length >= 2) {
+          if (radios.some((r) => r.checked)) {
+            filled.push(meta.label);
+            break;
+          }
+          const target = radios.find((r) => eeoOptOutRe.test(labelOf(r)) || eeoOptOutRe.test(r.value));
+          if (target) {
+            target.checked = true;
+            target.dispatchEvent(new Event("change", { bubbles: true }));
+            target.dispatchEvent(new Event("input", { bubbles: true }));
+            filled.push(meta.label);
+            break;
+          }
+        }
+        const btns = [...box.querySelectorAll("button[type='button']")].filter(visible);
+        const optBtn = btns.find((b) => eeoOptOutRe.test(cleanText(b.textContent)));
+        if (optBtn) {
+          if (optBtn.getAttribute("aria-pressed") !== "true") optBtn.click();
+          filled.push(meta.label);
+          break;
+        }
+      }
+    }
   }
 
   return filled;

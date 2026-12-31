@@ -38,6 +38,8 @@ type Settings struct {
 
 type Browser struct {
 	ProfileDir string `yaml:"profile_dir"`
+	AutoDraft  bool   `yaml:"auto_draft"`
+	BridgePort int    `yaml:"bridge_port"`
 }
 
 type Match struct {
@@ -119,6 +121,8 @@ func Load(path string) (*Settings, error) {
 		},
 		Browser: Browser{
 			ProfileDir: "~/.autopilot-chrome",
+			AutoDraft:  true,
+			BridgePort: 48271,
 		},
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
@@ -230,6 +234,9 @@ func (s *Settings) validate() error {
 		if _, _, _, err := source.ParseWorkdayBoard(b); err != nil {
 			return err
 		}
+	}
+	if s.Browser.BridgePort < 0 || s.Browser.BridgePort > 65535 {
+		return errors.New("browser.bridge_port must be between 0 and 65535")
 	}
 	return nil
 }

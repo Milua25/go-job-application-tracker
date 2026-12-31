@@ -137,6 +137,7 @@ Rules:
 - If a question asks about salary/compensation, EEO/demographics, legal/work authorization, contact details, passwords/codes, or anything that cannot be honestly answered from the resume, return an empty string "" for that answer.
 - Never output any [PRIVATE_N] placeholder. If a question asks for redacted contact info, return "".
 - Keep answers concise and direct: 1 short sentence for multiline: false, and 2 to 5 crisp sentences (under ~150 words) for multiline: true.
+- If a question asks for a cover letter or general note to the hiring team, write a concise 1 to 2 paragraph first-person cover note (under ~180 words) grounded strictly in the resume and tailored to the company and role.
 - Strictly stay within max_length characters when max_length is greater than 0.
 - Return one entry per requested id, copying each id exactly.`
 

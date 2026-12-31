@@ -36,10 +36,17 @@ func TestLoad_BrowserProfileDirOverride(t *testing.T) {
 	s, err := settings.Load(write(t, "search: {roles: [a]}", ""))
 	require.NoError(t, err)
 	assert.Equal(t, "~/.autopilot-chrome", s.Browser.ProfileDir)
+	assert.True(t, s.Browser.AutoDraft)
+	assert.Equal(t, 48271, s.Browser.BridgePort)
 
-	s, err = settings.Load(write(t, `browser: {profile_dir: ""}`, ""))
+	s, err = settings.Load(write(t, `browser: {profile_dir: "", auto_draft: false, bridge_port: 0}`, ""))
 	require.NoError(t, err)
 	assert.Equal(t, "", s.Browser.ProfileDir)
+	assert.False(t, s.Browser.AutoDraft)
+	assert.Equal(t, 0, s.Browser.BridgePort)
+
+	_, err = settings.Load(write(t, `browser: {bridge_port: 70000}`, ""))
+	assert.ErrorContains(t, err, "bridge_port")
 }
 
 func TestLoad_ReadsEnvNextToConfig(t *testing.T) {

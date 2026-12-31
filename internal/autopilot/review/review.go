@@ -68,6 +68,15 @@ type Page interface {
 	Close()
 }
 
+// SystemBridge communicates with the local Chrome extension so [f]ill and
+// [d]raft work inside the user's regular browser after pressing [b]rowser.
+type SystemBridge interface {
+	Connected() bool
+	Fill(ctx context.Context, c resume.Contact) (browser.Result, error)
+	ExtractQuestions(ctx context.Context) ([]browser.Question, error)
+	FillAnswers(ctx context.Context, answers map[string]string) ([]string, error)
+}
+
 type Runner struct {
 	Repo             Repository
 	UserID           uuid.UUID
@@ -78,6 +87,8 @@ type Runner struct {
 	Draft            func(ctx context.Context, j *job.Job, questions []browser.Question) (map[string]string, error)
 	Open             func(ctx context.Context, url string) (Page, error)
 	OpenSystem       func(ctx context.Context, url string) error
+	Bridge           SystemBridge
+	AutoDraft        bool
 	IsDirectATS      func(url string) bool
 	CopyClipboard    func(ctx context.Context, text string) error
 	RevealFile       func(ctx context.Context, path string) error
@@ -557,8 +568,14 @@ func (r *Runner) apply(ctx context.Context, it *Item, systemBrowser bool) error 
 				r.fail("Could not open the page: %s\nOpen it yourself: %s", job.Printable(err.Error()), job.Printable(targetURL))
 			} else {
 				page = p
-				if err := r.fill(ctx, page, m, false); err != nil {
+				supported, err := r.fill(ctx, page, m, false)
+				if err != nil {
 					return err
+				}
+				if supported && r.AutoDraft && r.Draft != nil {
+					if err := r.draftWith(ctx, page.ExtractQuestions, page.FillAnswers, it.Job, true); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -590,11 +607,15 @@ func (r *Runner) apply(ctx context.Context, it *Item, systemBrowser bool) error 
 		} else {
 			parts := []string{"[y]es", "[n]o (keep it for later)"}
 			options = []string{"yes", "no"}
+			if r.Bridge != nil {
+				parts = append(parts, "[f]ill active tab")
+				options = append(options, "fill")
+			}
 			if m.ResumePDFPath != "" && r.RevealFile != nil {
 				parts = append(parts, "[r]eveal resume")
 				options = append(options, "reveal")
 			}
-			if r.Draft != nil && r.AskOptional != nil {
+			if r.Draft != nil && (r.AskOptional != nil || (r.Bridge != nil && r.Bridge.Connected())) {
 				parts = append(parts, "[d]raft answer")
 				options = append(options, "draft")
 			}
@@ -612,13 +633,23 @@ func (r *Runner) apply(ctx context.Context, it *Item, systemBrowser bool) error 
 		}
 		switch answer {
 		case "fill":
-			if err := r.fill(ctx, page, m, true); err != nil {
-				return err
+			if page != nil {
+				if _, err := r.fill(ctx, page, m, true); err != nil {
+					return err
+				}
+			} else if r.Bridge != nil {
+				if err := r.fillViaBridge(ctx, it.Job); err != nil {
+					return err
+				}
 			}
 			continue
 		case "draft":
 			if page != nil {
-				if err := r.draft(ctx, page, it.Job); err != nil {
+				if err := r.draftWith(ctx, page.ExtractQuestions, page.FillAnswers, it.Job, false); err != nil {
+					return err
+				}
+			} else if r.Bridge != nil && r.Bridge.Connected() {
+				if err := r.draftWith(ctx, r.Bridge.ExtractQuestions, r.Bridge.FillAnswers, it.Job, false); err != nil {
 					return err
 				}
 			} else {
@@ -656,8 +687,14 @@ func (r *Runner) apply(ctx context.Context, it *Item, systemBrowser bool) error 
 					r.fail("Could not open the page: %s\nOpen it yourself: %s", job.Printable(err.Error()), job.Printable(targetURL))
 				} else {
 					page = p
-					if err := r.fill(ctx, page, m, false); err != nil {
+					supported, err := r.fill(ctx, page, m, false)
+					if err != nil {
 						return err
+					}
+					if supported && r.AutoDraft && r.Draft != nil {
+						if err := r.draftWith(ctx, page.ExtractQuestions, page.FillAnswers, it.Job, true); err != nil {
+							return err
+						}
 					}
 				}
 			} else if r.OpenSystem != nil {
@@ -707,8 +744,39 @@ func formatPromptChoices(parts []string) string {
 	}
 }
 
-func (r *Runner) draft(ctx context.Context, page Page, j *job.Job) error {
-	qs, err := page.ExtractQuestions(ctx)
+func (r *Runner) fillViaBridge(ctx context.Context, j *job.Job) error {
+	if !r.Bridge.Connected() {
+		r.warn("Chrome extension is not connected. One-time setup: open chrome://extensions, enable Developer mode, click Load unpacked, select extensions/autopilot-chrome/, then press [f] again.")
+		return nil
+	}
+	res, err := r.Bridge.Fill(ctx, r.Contact)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		r.fail("Could not fill active Chrome tab: %s", job.Printable(err.Error()))
+		return nil
+	}
+	if len(res.Filled) == 0 {
+		r.say("Active tab checked. No matching empty fields were filled in.")
+	} else {
+		slices.Sort(res.Filled)
+		r.say("Filled in active Chrome tab: %s.", strings.Join(res.Filled, ", "))
+	}
+	if r.AutoDraft && r.Draft != nil {
+		return r.draftWith(ctx, r.Bridge.ExtractQuestions, r.Bridge.FillAnswers, j, true)
+	}
+	return nil
+}
+
+func (r *Runner) draftWith(
+	ctx context.Context,
+	extract func(context.Context) ([]browser.Question, error),
+	fillAnswers func(context.Context, map[string]string) ([]string, error),
+	j *job.Job,
+	quietWhenEmpty bool,
+) error {
+	qs, err := extract(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -717,7 +785,9 @@ func (r *Runner) draft(ctx context.Context, page Page, j *job.Job) error {
 		return nil
 	}
 	if len(qs) == 0 {
-		r.say("No unanswered custom text questions found on this page.")
+		if !quietWhenEmpty {
+			r.say("No unanswered custom text questions found on this page.")
+		}
 		return nil
 	}
 	r.say("Found %d custom question(s); drafting answers...", len(qs))
@@ -733,7 +803,7 @@ func (r *Runner) draft(ctx context.Context, page Page, j *job.Job) error {
 		r.say("No answers were drafted (questions were skipped as sensitive or unsupported by your resume).")
 		return nil
 	}
-	filledIDs, err := page.FillAnswers(ctx, answers)
+	filledIDs, err := fillAnswers(ctx, answers)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -759,7 +829,7 @@ func (r *Runner) draft(ctx context.Context, page Page, j *job.Job) error {
 	return nil
 }
 
-func (r *Runner) fill(ctx context.Context, page Page, m *match.Match, onDemand bool) error {
+func (r *Runner) fill(ctx context.Context, page Page, m *match.Match, onDemand bool) (bool, error) {
 	var (
 		res browser.Result
 		err error
@@ -770,14 +840,14 @@ func (r *Runner) fill(ctx context.Context, page Page, m *match.Match, onDemand b
 		res, err = page.Fill(ctx, r.Contact)
 	}
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return false, ctx.Err()
 	}
 	if err != nil {
 		r.fail("Could not fill in the form: %s", job.Printable(err.Error()))
 	}
 	if !res.Supported {
 		r.say("The page is open, but this form is not supported, so nothing was filled in.")
-		return nil
+		return false, nil
 	}
 	if len(res.Filled) == 0 {
 		r.say("The page is open. No fields were filled in.")
@@ -786,15 +856,15 @@ func (r *Runner) fill(ctx context.Context, page Page, m *match.Match, onDemand b
 		r.say("The page is open. Filled in: %s.", strings.Join(res.Filled, ", "))
 	}
 	if m.ResumePDFPath == "" || !res.CanAttach {
-		return nil
+		return true, nil
 	}
 	if err := page.AttachResume(ctx, m.ResumePDFPath); err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return true, ctx.Err()
 		}
 		r.fail("Could not attach it: %s", job.Printable(err.Error()))
-		return nil
+		return true, nil
 	}
 	r.say("Resume attached. Some sites change other fields after reading it, so check them again.")
-	return nil
+	return true, nil
 }

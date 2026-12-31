@@ -609,13 +609,7 @@ func (p *Page) FillAnswers(_ context.Context, answers map[string]string) ([]stri
 	return chromedp.Run(ctx, chromedp.Evaluate[[]string](script))
 }
 
-func (p *Page) fillForm(targetCtx context.Context, f form, c resume.Contact) (Result, error) {
-	ctx, cancel := context.WithTimeout(targetCtx, 2*formTimeout)
-	defer cancel()
-	if found, err := waitFor(ctx, f.ready); err != nil || !found {
-		return Result{}, err
-	}
-
+func buildFillPayload(selectors map[string]string, c resume.Contact) map[string]any {
 	values := map[string]string{
 		"full name":           c.FullName,
 		"first name":          c.FirstName,
@@ -627,6 +621,8 @@ func (p *Page) fillForm(targetCtx context.Context, f form, c resume.Contact) (Re
 		"current title":       c.CurrentTitle,
 		"years of experience": c.YearsExperience,
 		"notice period":       c.NoticePeriod,
+		"referral source":     c.ReferralSource,
+		"salary expectation":  c.SalaryExpectation,
 		"LinkedIn":            c.LinkedIn,
 		"GitHub":              c.GitHub,
 		"website":             c.Website,
@@ -644,6 +640,9 @@ func (p *Page) fillForm(targetCtx context.Context, f form, c resume.Contact) (Re
 	if v := strings.ToLower(strings.TrimSpace(c.RequiresSponsorship)); v != "" {
 		yesNo["requiresSponsorship"] = v
 	}
+	if v := strings.ToLower(strings.TrimSpace(c.WillingToRelocate)); v != "" {
+		yesNo["willingToRelocate"] = v
+	}
 	switch strings.ToLower(strings.TrimSpace(c.Country)) {
 	case "canada":
 		if v := yesNo["workAuthCanada"]; v != "" {
@@ -654,12 +653,23 @@ func (p *Page) fillForm(targetCtx context.Context, f form, c resume.Contact) (Re
 			yesNo["workAuthResidence"] = v
 		}
 	}
-	args, err := json.Marshal(map[string]any{
+	return map[string]any{
 		"values":    values,
-		"selectors": f.fields,
+		"selectors": selectors,
 		"yesNo":     yesNo,
 		"country":   strings.Join(strings.Fields(c.Country), " "),
-	})
+		"eeoOptOut": c.EEOOptOut,
+	}
+}
+
+func (p *Page) fillForm(targetCtx context.Context, f form, c resume.Contact) (Result, error) {
+	ctx, cancel := context.WithTimeout(targetCtx, 2*formTimeout)
+	defer cancel()
+	if found, err := waitFor(ctx, f.ready); err != nil || !found {
+		return Result{}, err
+	}
+
+	args, err := json.Marshal(buildFillPayload(f.fields, c))
 	if err != nil {
 		return Result{}, err
 	}

@@ -207,7 +207,7 @@ type Application struct {
 
 // ListApplications returns active job applications for userID, newest first.
 // Score is -1 when no autopilot match is linked.
-func (s *ReviewStore) ListApplications(ctx context.Context, userID uuid.UUID, status string, limit int) ([]Application, error) {
+func (s *ReviewStore) ListApplications(ctx context.Context, userID uuid.UUID, status string, onDate *time.Time, limit int) ([]Application, error) {
 	q := s.db.WithContext(ctx).Table("job_applications AS a").
 		Select(`a.id AS id,
 			a.applied_at AS applied_at,
@@ -227,6 +227,9 @@ func (s *ReviewStore) ListApplications(ctx context.Context, userID uuid.UUID, st
 		Where("a.user_id = ? AND a.deleted_at IS NULL", userID)
 	if status != "" {
 		q = q.Where("lower(s.label) = lower(?)", status)
+	}
+	if onDate != nil {
+		q = q.Where("a.applied_at = ?", *onDate)
 	}
 	q = q.Order("a.applied_at DESC NULLS LAST, a.created_at DESC, a.id")
 	if limit > 0 {
@@ -384,6 +387,41 @@ func (s *ReviewStore) UpdateApplyURL(ctx context.Context, jobID uuid.UUID, apply
 	return s.db.WithContext(ctx).Table("autopilot_jobs").
 		Where("id = ?", jobID).
 		Updates(map[string]any{"apply_url": applyURL, "updated_at": time.Now().UTC()}).Error
+}
+
+// DailyCount counts active applications recorded on one calendar day.
+type DailyCount struct {
+	Day   time.Time `gorm:"column:applied_at"`
+	Count int64     `gorm:"column:count"`
+}
+
+// DailyCounts returns active application counts grouped by applied_at, newest first.
+func (s *ReviewStore) DailyCounts(ctx context.Context, userID uuid.UUID, limit int) ([]DailyCount, error) {
+	q := s.db.WithContext(ctx).Table("job_applications").
+		Select("applied_at, COUNT(*) AS count").
+		Where("user_id = ? AND deleted_at IS NULL AND applied_at IS NOT NULL", userID).
+		Group("applied_at").
+		Order("applied_at DESC")
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	var out []DailyCount
+	err := q.Scan(&out).Error
+	return out, err
+}
+
+// AppliedCounts returns how many active applications were recorded on today
+// and on or after weekStart.
+func (s *ReviewStore) AppliedCounts(ctx context.Context, userID uuid.UUID, today, weekStart time.Time) (int64, int64, error) {
+	var row struct {
+		TodayCount int64 `gorm:"column:today_count"`
+		WeekCount  int64 `gorm:"column:week_count"`
+	}
+	err := s.db.WithContext(ctx).Table("job_applications").
+		Select("COALESCE(SUM(CASE WHEN applied_at = ? THEN 1 ELSE 0 END), 0) AS today_count, COALESCE(SUM(CASE WHEN applied_at >= ? THEN 1 ELSE 0 END), 0) AS week_count", today, weekStart).
+		Where("user_id = ? AND deleted_at IS NULL AND applied_at IS NOT NULL", userID).
+		Scan(&row).Error
+	return row.TodayCount, row.WeekCount, err
 }
 
 // StatusCounts returns active application counts grouped by status in sort_order.

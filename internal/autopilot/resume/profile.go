@@ -32,6 +32,10 @@ type Profile struct {
 	WorkAuthCanada      string `yaml:"work_auth_canada"`
 	WorkAuthUS          string `yaml:"work_auth_us"`
 	RequiresSponsorship string `yaml:"requires_sponsorship"`
+	WillingToRelocate   string `yaml:"willing_to_relocate"`
+	ReferralSource      string `yaml:"referral_source"`
+	SalaryExpectation   string `yaml:"salary_expectation"`
+	EEOOptOut           bool   `yaml:"eeo_opt_out"`
 	NoticePeriod        string `yaml:"notice_period"`
 }
 
@@ -61,6 +65,7 @@ func LoadProfile(path string) (*Profile, error) {
 		{"work_auth_canada", &p.WorkAuthCanada},
 		{"work_auth_us", &p.WorkAuthUS},
 		{"requires_sponsorship", &p.RequiresSponsorship},
+		{"willing_to_relocate", &p.WillingToRelocate},
 	} {
 		v := strings.ToLower(strings.TrimSpace(*x.val))
 		switch v {
@@ -118,6 +123,12 @@ func (c Contact) MergeProfile(p *Profile) Contact {
 	set(&c.WorkAuthCanada, p.WorkAuthCanada)
 	set(&c.WorkAuthUS, p.WorkAuthUS)
 	set(&c.RequiresSponsorship, p.RequiresSponsorship)
+	set(&c.WillingToRelocate, p.WillingToRelocate)
+	set(&c.ReferralSource, p.ReferralSource)
+	set(&c.SalaryExpectation, p.SalaryExpectation)
+	if p.EEOOptOut {
+		c.EEOOptOut = true
+	}
 	set(&c.NoticePeriod, p.NoticePeriod)
 	return c
 }
