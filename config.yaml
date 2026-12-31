@@ -148,3 +148,9 @@ match:
   threshold: 70
   # Limits what one run can cost.
   max_jobs_per_run: 20
+
+browser:
+  # Persistent Chrome profile directory used by "autopilot review" so ATS
+  # logins (e.g. Workday) stay signed in across runs. Set to "" for a fresh
+  # temporary profile each session.
+  profile_dir: ~/.autopilot-chrome

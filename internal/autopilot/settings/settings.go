@@ -22,6 +22,7 @@ type Settings struct {
 	Filter  Filter  `yaml:"filter"`
 	Sources Sources `yaml:"sources"`
 	Match   Match   `yaml:"match"`
+	Browser Browser `yaml:"browser"`
 
 	DB            config.DbConfig `yaml:"-"`
 	JSearchAPIKey string          `yaml:"-"`
@@ -33,6 +34,10 @@ type Settings struct {
 
 	// UserEmail names the account that applications are recorded for.
 	UserEmail string `yaml:"-"`
+}
+
+type Browser struct {
+	ProfileDir string `yaml:"profile_dir"`
 }
 
 type Match struct {
@@ -111,6 +116,9 @@ func Load(path string) (*Settings, error) {
 		Match: Match{
 			Resume: "resume/master.md", Profile: "resume/profile.yaml", OutputDir: "output",
 			Effort: "medium", Threshold: 70, MaxJobsPerRun: 20,
+		},
+		Browser: Browser{
+			ProfileDir: "~/.autopilot-chrome",
 		},
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))

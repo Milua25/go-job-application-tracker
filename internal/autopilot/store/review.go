@@ -378,6 +378,14 @@ func (s *ReviewStore) ListApplicationHistory(ctx context.Context, userID, appID 
 	return out, err
 }
 
+// UpdateApplyURL persists a user-supplied direct application URL on the job so
+// future retries open it directly.
+func (s *ReviewStore) UpdateApplyURL(ctx context.Context, jobID uuid.UUID, applyURL string) error {
+	return s.db.WithContext(ctx).Table("autopilot_jobs").
+		Where("id = ?", jobID).
+		Updates(map[string]any{"apply_url": applyURL, "updated_at": time.Now().UTC()}).Error
+}
+
 // StatusCounts returns active application counts grouped by status in sort_order.
 func (s *ReviewStore) StatusCounts(ctx context.Context, userID uuid.UUID) ([]StatusCount, error) {
 	var out []StatusCount

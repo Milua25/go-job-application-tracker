@@ -26,6 +26,7 @@ type fakeRepo struct {
 	decisions   map[uuid.UUID]review.Decision
 	applied     []uuid.UUID
 	appliedJobs []*job.Job
+	applyURLs   map[uuid.UUID]string
 }
 
 func (f *fakeRepo) SaveMatch(context.Context, *match.Match) error { return nil }
@@ -34,6 +35,13 @@ func (f *fakeRepo) ListForReview(context.Context, int, bool) ([]*review.Item, er
 }
 func (f *fakeRepo) SaveDecision(_ context.Context, id uuid.UUID, d review.Decision) error {
 	f.decisions[id] = d
+	return nil
+}
+func (f *fakeRepo) UpdateApplyURL(_ context.Context, id uuid.UUID, u string) error {
+	if f.applyURLs == nil {
+		f.applyURLs = map[uuid.UUID]string{}
+	}
+	f.applyURLs[id] = u
 	return nil
 }
 func (f *fakeRepo) RecordApplied(_ context.Context, j *job.Job, _ uuid.UUID, _ time.Time) error {
@@ -403,4 +411,75 @@ func TestApprove_BackFromBelowThresholdTailorPrompt(t *testing.T) {
 	assert.Equal(t, 0, tailorCalls)
 	assert.Empty(t, f.opened)
 	assert.Empty(t, f.repo.decisions)
+}
+
+func TestApprove_AutoOpensDirectATSWithoutPrompt(t *testing.T) {
+	f := setup(t, "a", "y")
+	askCalls := 0
+	f.r.IsDirectATS = func(string) bool { return true }
+	f.r.AskOptional = func(string) (string, error) {
+		askCalls++
+		return "", nil
+	}
+	require.NoError(t, f.run())
+	assert.Equal(t, 0, askCalls)
+	assert.Equal(t, []string{"https://x.test/1/apply"}, f.opened)
+	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
+}
+
+func TestApprove_AggregatorPromptsAndPersistsApplyURL(t *testing.T) {
+	f := setup(t, "a", "y")
+	direct := "https://job-boards.greenhouse.io/acme/jobs/42"
+	f.r.IsDirectATS = func(u string) bool { return u == direct }
+	f.r.AskOptional = func(string) (string, error) { return direct, nil }
+	require.NoError(t, f.run())
+	assert.Equal(t, direct, f.repo.applyURLs[f.id])
+	assert.Equal(t, []string{direct}, f.opened)
+}
+
+func TestApprove_URLOverrideAfterOpening(t *testing.T) {
+	f := setup(t, "a", "u", "y")
+	direct := "https://jobs.lever.co/acme/99"
+	f.r.IsDirectATS = func(string) bool { return true }
+	f.r.AskOptional = func(string) (string, error) { return direct, nil }
+	require.NoError(t, f.run())
+	assert.Equal(t, []string{"https://x.test/1/apply", direct}, f.opened)
+	assert.Equal(t, direct, f.repo.applyURLs[f.id])
+	assert.Equal(t, []uuid.UUID{f.id}, f.repo.applied)
+}
+
+func TestSystemBrowser_CopiesResumeRevealsAndDraftsManual(t *testing.T) {
+	f := setup(t, "a", "b", "r", "d", "y")
+	f.r.Contact = resume.Contact{FullName: "Jordan Example", Email: "jordan@example.com"}
+	var copied []string
+	var revealed []string
+	f.r.OpenSystem = func(context.Context, string) error { return nil }
+	f.r.CopyClipboard = func(_ context.Context, text string) error {
+		copied = append(copied, text)
+		return nil
+	}
+	f.r.RevealFile = func(_ context.Context, path string) error {
+		revealed = append(revealed, path)
+		return nil
+	}
+	f.r.AskOptional = func(label string) (string, error) {
+		if label == `Paste the application question (or type "back")` {
+			return "Why Acme?", nil
+		}
+		return "", nil
+	}
+	f.r.Draft = func(_ context.Context, _ *job.Job, qs []browser.Question) (map[string]string, error) {
+		require.Len(t, qs, 1)
+		return map[string]string{"q1": "I build reliable cloud platforms."}, nil
+	}
+	require.NoError(t, f.run())
+	assert.True(t, f.page.closed)
+	require.Len(t, copied, 2)
+	assert.Contains(t, copied[0], "r.pdf")
+	assert.Equal(t, "I build reliable cloud platforms.", copied[1])
+	require.Len(t, revealed, 1)
+	assert.Contains(t, revealed[0], "r.pdf")
+	assert.Contains(t, f.out.String(), "Quick-copy contact card:")
+	assert.Contains(t, f.out.String(), "jordan@example.com")
+	assert.Contains(t, f.out.String(), "Drafted answer copied to clipboard")
 }

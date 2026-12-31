@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -46,6 +47,7 @@ type Repository interface {
 	// applied to, best score first.
 	ListForReview(ctx context.Context, minScore int, includeSkipped bool) ([]*Item, error)
 	SaveDecision(ctx context.Context, jobID uuid.UUID, d Decision) error
+	UpdateApplyURL(ctx context.Context, jobID uuid.UUID, applyURL string) error
 	// RecordApplied creates the application and its first history entry. Doing
 	// it twice for one job has no effect.
 	RecordApplied(ctx context.Context, j *job.Job, userID uuid.UUID, at time.Time) error
@@ -76,6 +78,9 @@ type Runner struct {
 	Draft            func(ctx context.Context, j *job.Job, questions []browser.Question) (map[string]string, error)
 	Open             func(ctx context.Context, url string) (Page, error)
 	OpenSystem       func(ctx context.Context, url string) error
+	IsDirectATS      func(url string) bool
+	CopyClipboard    func(ctx context.Context, text string) error
+	RevealFile       func(ctx context.Context, path string) error
 	UseSystemBrowser bool
 	EditFile         func(ctx context.Context, path string) error
 	Ask              func(label string) (string, error)
@@ -351,10 +356,66 @@ func (r *Runner) openInSystemBrowser(ctx context.Context, url string) error {
 	return nil
 }
 
-func (r *Runner) resolveApplyURL(it *Item) (string, bool, error) {
+func (r *Runner) enterSystemBrowser(ctx context.Context, targetURL string, it *Item) error {
+	if err := r.openInSystemBrowser(ctx, targetURL); err != nil {
+		return err
+	}
+	if it.Match.ResumePDFPath != "" && r.CopyClipboard != nil {
+		abs, err := filepath.Abs(it.Match.ResumePDFPath)
+		if err != nil {
+			abs = it.Match.ResumePDFPath
+		}
+		if err := r.CopyClipboard(ctx, abs); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			r.warn("Could not copy resume path to clipboard: %s", job.Printable(err.Error()))
+		} else {
+			r.say("%s", r.Color.Green("Resume path copied to clipboard (in file dialog: Cmd+Shift+G, Cmd+V, Enter)."))
+		}
+	}
+	r.showContactCard()
+	return nil
+}
+
+func (r *Runner) showContactCard() {
+	c := r.Contact
+	rows := [][2]string{
+		{"Name", c.FullName},
+		{"Email", c.Email},
+		{"Phone", c.Phone},
+		{"Location", c.Location},
+		{"Company", c.CurrentCompany},
+		{"Title", c.CurrentTitle},
+		{"LinkedIn", c.LinkedIn},
+		{"GitHub", c.GitHub},
+		{"Website", c.Website},
+		{"Work auth (CA)", c.WorkAuthCanada},
+		{"Work auth (US)", c.WorkAuthUS},
+		{"Sponsorship", c.RequiresSponsorship},
+	}
+	var lines []string
+	for _, kv := range rows {
+		if v := strings.TrimSpace(strings.Join(strings.Fields(kv[1]), " ")); v != "" {
+			lines = append(lines, fmt.Sprintf("  %-15s %s", kv[0]+":", job.Printable(v)))
+		}
+	}
+	if len(lines) == 0 {
+		return
+	}
+	r.say("\n%s", r.Color.Bold("Quick-copy contact card:"))
+	for _, line := range lines {
+		r.say("%s", line)
+	}
+}
+
+func (r *Runner) resolveApplyURL(ctx context.Context, it *Item) (string, bool, error) {
 	saved := it.Job.ApplyURL
 	if saved == "" {
 		saved = it.Job.URL
+	}
+	if saved != "" && r.IsDirectATS != nil && r.IsDirectATS(saved) {
+		return saved, false, nil
 	}
 	if r.AskOptional == nil {
 		return saved, false, nil
@@ -380,10 +441,73 @@ func (r *Runner) resolveApplyURL(it *Item) (string, bool, error) {
 		}
 		u, parseErr := url.Parse(raw)
 		if parseErr == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+			if err := r.Repo.UpdateApplyURL(ctx, it.Job.ID, raw); err != nil {
+				return "", false, fmt.Errorf("save application URL: %w", err)
+			}
+			it.Job.ApplyURL = raw
 			return raw, true, nil
 		}
 		r.say(`Please paste a full http:// or https:// URL, press Enter to use the saved link, or type "back".`)
 	}
+}
+
+func (r *Runner) promptNewURL(ctx context.Context, it *Item) (string, bool, error) {
+	for {
+		raw, err := r.AskOptional(`Direct application URL (or type "back")`)
+		if err != nil {
+			return "", false, err
+		}
+		raw = strings.TrimSpace(raw)
+		if raw == "" || strings.EqualFold(raw, "back") {
+			return "", false, nil
+		}
+		u, parseErr := url.Parse(raw)
+		if parseErr == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+			if err := r.Repo.UpdateApplyURL(ctx, it.Job.ID, raw); err != nil {
+				return "", false, fmt.Errorf("save application URL: %w", err)
+			}
+			it.Job.ApplyURL = raw
+			return raw, true, nil
+		}
+		r.say(`Please paste a full http:// or https:// URL, or type "back".`)
+	}
+}
+
+func (r *Runner) draftManual(ctx context.Context, j *job.Job) error {
+	q, err := r.AskOptional(`Paste the application question (or type "back")`)
+	if err != nil {
+		return err
+	}
+	q = strings.TrimSpace(q)
+	if q == "" || strings.EqualFold(q, "back") {
+		return nil
+	}
+	r.say("Drafting answer...")
+	answers, err := r.Draft(ctx, j, []browser.Question{{ID: "q1", Label: q, Multiline: true}})
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.fail("Could not draft answer: %s", job.Printable(err.Error()))
+		return nil
+	}
+	ans := strings.TrimSpace(answers["q1"])
+	if ans == "" {
+		r.say("No answer was drafted (question was skipped as sensitive or unsupported by your resume).")
+		return nil
+	}
+	r.say("\n%s %s\n%s", r.Color.Bold("A:"), job.Printable(ans), r.Color.Dim("Review carefully before pasting."))
+	if r.CopyClipboard != nil {
+		if err := r.CopyClipboard(ctx, ans); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			r.warn("Could not copy answer to clipboard: %s", job.Printable(err.Error()))
+		} else {
+			r.say("%s", r.Color.Green("Drafted answer copied to clipboard (Cmd+V to paste)."))
+		}
+	}
+	return nil
 }
 
 func (r *Runner) apply(ctx context.Context, it *Item, systemBrowser bool) error {
@@ -402,7 +526,7 @@ func (r *Runner) apply(ctx context.Context, it *Item, systemBrowser bool) error 
 			}
 		}
 	}
-	targetURL, overridden, err := r.resolveApplyURL(it)
+	targetURL, overridden, err := r.resolveApplyURL(ctx, it)
 	if err != nil {
 		return err
 	}
@@ -421,7 +545,7 @@ func (r *Runner) apply(ctx context.Context, it *Item, systemBrowser bool) error 
 
 	if targetURL != "" {
 		if systemBrowser && r.OpenSystem != nil {
-			if err := r.openInSystemBrowser(ctx, targetURL); err != nil {
+			if err := r.enterSystemBrowser(ctx, targetURL, it); err != nil {
 				return err
 			}
 		} else {
@@ -452,16 +576,35 @@ func (r *Runner) apply(ctx context.Context, it *Item, systemBrowser bool) error 
 				parts = append(parts, "[d]raft answers")
 				options = append(options, "draft")
 			}
+			if r.AskOptional != nil {
+				parts = append(parts, "[u]rl")
+				options = append(options, "url")
+			}
 			if r.OpenSystem != nil {
 				parts = append(parts, "[b]rowser (open in default browser)")
 				options = append(options, "browser")
 			}
 			parts = append(parts, "[s]kip this job")
 			options = append(options, "skip")
-			prompt = "Did you submit it? " + formatPromptChoices(parts) + ". Answering yes/no/skip closes the window"
+			prompt = "Did you submit it? " + formatPromptChoices(parts) + ". Answering yes/no/skip closes the tab"
 		} else {
-			prompt = "Did you submit it? [y]es, [n]o (keep it for later) or [s]kip this job"
-			options = []string{"yes", "no", "skip"}
+			parts := []string{"[y]es", "[n]o (keep it for later)"}
+			options = []string{"yes", "no"}
+			if m.ResumePDFPath != "" && r.RevealFile != nil {
+				parts = append(parts, "[r]eveal resume")
+				options = append(options, "reveal")
+			}
+			if r.Draft != nil && r.AskOptional != nil {
+				parts = append(parts, "[d]raft answer")
+				options = append(options, "draft")
+			}
+			if r.AskOptional != nil {
+				parts = append(parts, "[u]rl")
+				options = append(options, "url")
+			}
+			parts = append(parts, "[s]kip this job")
+			options = append(options, "skip")
+			prompt = "Did you submit it? " + formatPromptChoices(parts)
 		}
 		answer, err := r.choose(prompt, options...)
 		if err != nil {
@@ -474,13 +617,59 @@ func (r *Runner) apply(ctx context.Context, it *Item, systemBrowser bool) error 
 			}
 			continue
 		case "draft":
-			if err := r.draft(ctx, page, it.Job); err != nil {
+			if page != nil {
+				if err := r.draft(ctx, page, it.Job); err != nil {
+					return err
+				}
+			} else {
+				if err := r.draftManual(ctx, it.Job); err != nil {
+					return err
+				}
+			}
+			continue
+		case "reveal":
+			if err := r.RevealFile(ctx, m.ResumePDFPath); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				r.fail("Could not reveal resume: %s", job.Printable(err.Error()))
+			}
+			continue
+		case "url":
+			newURL, ok, err := r.promptNewURL(ctx, it)
+			if err != nil {
 				return err
 			}
+			if !ok {
+				continue
+			}
+			pageWasOpen := page != nil
+			targetURL = newURL
+			overridden = true
+			closePage()
+			if !r.UseSystemBrowser && r.Open != nil && (pageWasOpen || (r.IsDirectATS != nil && r.IsDirectATS(newURL))) {
+				p, err := r.Open(ctx, targetURL)
+				if err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					r.fail("Could not open the page: %s\nOpen it yourself: %s", job.Printable(err.Error()), job.Printable(targetURL))
+				} else {
+					page = p
+					if err := r.fill(ctx, page, m, false); err != nil {
+						return err
+					}
+				}
+			} else if r.OpenSystem != nil {
+				if err := r.enterSystemBrowser(ctx, targetURL, it); err != nil {
+					return err
+				}
+			}
+			r.say("Resume: %s", r.Color.Dim(resumePath(m)))
 			continue
 		case "browser":
 			closePage()
-			if err := r.openInSystemBrowser(ctx, targetURL); err != nil {
+			if err := r.enterSystemBrowser(ctx, targetURL, it); err != nil {
 				return err
 			}
 			r.say("Resume: %s", r.Color.Dim(resumePath(m)))

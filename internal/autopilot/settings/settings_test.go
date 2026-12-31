@@ -29,6 +29,17 @@ func TestLoad_ShippedConfigIsValid(t *testing.T) {
 	assert.Contains(t, s.Filter.LocationAny, "ON", "ON must stay a string, not a YAML boolean")
 	assert.Equal(t, "openai", s.Match.Provider)
 	assert.NotEmpty(t, s.Match.Model)
+	assert.Equal(t, "~/.autopilot-chrome", s.Browser.ProfileDir)
+}
+
+func TestLoad_BrowserProfileDirOverride(t *testing.T) {
+	s, err := settings.Load(write(t, "search: {roles: [a]}", ""))
+	require.NoError(t, err)
+	assert.Equal(t, "~/.autopilot-chrome", s.Browser.ProfileDir)
+
+	s, err = settings.Load(write(t, `browser: {profile_dir: ""}`, ""))
+	require.NoError(t, err)
+	assert.Equal(t, "", s.Browser.ProfileDir)
 }
 
 func TestLoad_ReadsEnvNextToConfig(t *testing.T) {

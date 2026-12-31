@@ -213,7 +213,7 @@ func TestFill_EmbeddedATSIframe(t *testing.T) {
 	require.NoError(t, os.WriteFile(pdf, []byte("%PDF"), 0o600))
 	require.NoError(t, p.AttachResume(context.Background(), pdf))
 
-	targetCtx, detach, _, ok, err := p.resolveForm(context.Background())
+	targetCtx, detach, _, ok, err := p.resolveForm(p.ctx)
 	require.NoError(t, err)
 	require.True(t, ok)
 	defer detach()
@@ -351,4 +351,81 @@ func TestOpenSystem_RejectsNonHTTP(t *testing.T) {
 		err := OpenSystem(context.Background(), bad)
 		assert.ErrorContains(t, err, "no usable web link", "input: %q", bad)
 	}
+}
+
+func TestIsDirectATSURL(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]bool{
+		"https://job-boards.greenhouse.io/acme/jobs/123":                        true,
+		"https://jobs.lever.co/acme/123":                                        true,
+		"https://jobs.ashbyhq.com/acme/123":                                     true,
+		"https://manulife.wd3.myworkdayjobs.com/MFCJH_Jobs/job/123":             true,
+		"https://jobs.hightechgenesis.com/o/senior-azure-devops-engineer/c/new": true,
+		"https://virtasant.teamtailor.com/jobs/8494496-senior-staff":            true,
+		"https://www.okta.com/company/careers/job-listing/?gh_jid=8071442":      true,
+		"https://www.recruit.net/job/ai-platform-engineer/123":                  false,
+		"https://www.linkedin.com/jobs/view/123":                                false,
+		"https://acme.example.com/careers/123":                                  false,
+		"javascript:alert(1)":                                                   false,
+	} {
+		assert.Equal(t, want, IsDirectATSURL(raw), raw)
+	}
+}
+
+func TestExpandProfileDir(t *testing.T) {
+	t.Parallel()
+	got, err := ExpandProfileDir("")
+	require.NoError(t, err)
+	assert.Equal(t, "", got)
+
+	got, err = ExpandProfileDir("   ")
+	require.NoError(t, err)
+	assert.Equal(t, "", got)
+
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	got, err = ExpandProfileDir("~/.autopilot-chrome")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(home, ".autopilot-chrome"), got)
+
+	got, err = ExpandProfileDir("/tmp/custom-profile")
+	require.NoError(t, err)
+	assert.Equal(t, "/tmp/custom-profile", got)
+}
+
+func TestClipboardCommand(t *testing.T) {
+	t.Parallel()
+	name, args, err := clipboardCommand("darwin")
+	require.NoError(t, err)
+	assert.Equal(t, "pbcopy", name)
+	assert.Empty(t, args)
+
+	name, args, err = clipboardCommand("windows")
+	require.NoError(t, err)
+	assert.Equal(t, "clip", name)
+	assert.Empty(t, args)
+
+	_, _, err = clipboardCommand("plan9")
+	assert.ErrorContains(t, err, "not supported on plan9")
+}
+
+func TestRevealCommand(t *testing.T) {
+	t.Parallel()
+	name, args, err := revealCommand("darwin", "/tmp/resume.pdf")
+	require.NoError(t, err)
+	assert.Equal(t, "open", name)
+	assert.Equal(t, []string{"-R", "/tmp/resume.pdf"}, args)
+
+	name, args, err = revealCommand("linux", "/tmp/resume.pdf")
+	require.NoError(t, err)
+	assert.Equal(t, "xdg-open", name)
+	assert.Equal(t, []string{"/tmp"}, args)
+
+	name, args, err = revealCommand("windows", `C:\tmp\resume.pdf`)
+	require.NoError(t, err)
+	assert.Equal(t, "explorer", name)
+	assert.Equal(t, []string{`/select,C:\tmp\resume.pdf`}, args)
+
+	_, _, err = revealCommand("plan9", "/tmp/resume.pdf")
+	assert.ErrorContains(t, err, "not supported on plan9")
 }

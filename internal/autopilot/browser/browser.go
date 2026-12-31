@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Milua25/go-job-application-tracker/internal/autopilot/resume"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
 
@@ -190,13 +191,17 @@ type Result struct {
 	Filled    []string
 }
 
-// Page is one Chrome window with its own temporary profile, which is deleted
-// when the window closes.
+// Page is one application tab (or standalone Chrome window when opened via Open).
 type Page struct {
 	ctx              context.Context
 	cancel           context.CancelFunc
 	formFor          func(host string) (form, bool)
 	allowGenericHost string
+
+	browserCtx  context.Context
+	tabID       target.ID
+	keeperID    target.ID
+	preExisting map[target.ID]bool
 }
 
 // Open shows the application page for a job link.
@@ -256,8 +261,68 @@ func open(ctx context.Context, target string, opts ...chromedp.ContextOption) (*
 	return p, nil
 }
 
-// Close closes the window and deletes its profile.
-func (p *Page) Close() { p.cancel() }
+// Close closes this job's tab and any child tabs it spawned (or the whole
+// window when opened standalone via Open).
+func (p *Page) Close() {
+	if p.browserCtx != nil {
+		closeCtx, done := context.WithTimeout(p.browserCtx, 3*time.Second)
+		if infos, err := chromedp.Targets(closeCtx); err == nil {
+			for _, info := range infos {
+				if info.Type != "page" || info.TargetID == p.keeperID || info.TargetID == p.tabID || p.preExisting[info.TargetID] {
+					continue
+				}
+				_, _ = chromedp.Call(closeCtx, target.CloseTarget, target.CloseTargetParams{TargetID: info.TargetID})
+			}
+		}
+		done()
+	}
+	p.cancel()
+}
+
+// latestTabContext returns a context attached to the most recently opened
+// non-blank tab spawned for this job, falling back to the original job tab.
+func (p *Page) latestTabContext() (context.Context, func(), error) {
+	if p.browserCtx == nil {
+		return p.ctx, noop, nil
+	}
+	lookupCtx, cancel := context.WithTimeout(p.browserCtx, formTimeout)
+	defer cancel()
+	infos, err := chromedp.Targets(lookupCtx)
+	if err != nil {
+		return p.ctx, noop, nil
+	}
+	var (
+		hasMain     bool
+		newestChild target.ID
+		anyChild    target.ID
+	)
+	for _, info := range infos {
+		if info.Type != "page" || info.TargetID == p.keeperID || p.preExisting[info.TargetID] {
+			continue
+		}
+		if info.TargetID == p.tabID {
+			hasMain = true
+			continue
+		}
+		anyChild = info.TargetID
+		if u, err := url.Parse(info.URL); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
+			newestChild = info.TargetID
+		}
+	}
+	chosen := newestChild
+	if chosen == "" && !hasMain {
+		chosen = anyChild
+	}
+	if chosen == "" || chosen == p.tabID {
+		return p.ctx, noop, nil
+	}
+	childCtx, detach := chromedp.NewContext(p.browserCtx, chromedp.WithTargetID(chosen), chromedp.WithDetachOnCancel())
+	if err := chromedp.Do(childCtx); err != nil {
+		detach()
+		return p.ctx, noop, nil
+	}
+	return childCtx, detach, nil
+}
 
 // applicationURL checks a link from a job posting and, for Lever and Ashby,
 // points it at the form instead of the description.
@@ -369,8 +434,13 @@ func (p *Page) hasEmbedHint(ctx context.Context, u *url.URL) bool {
 // details never go to a site that a link redirected to. It also detects
 // cross-origin Greenhouse, Lever and Ashby iframes embedded on company pages
 // while keeping Chrome site isolation enabled.
-func (p *Page) resolveForm(ctx context.Context) (context.Context, func(), form, bool, error) {
-	loc, err := chromedp.Run(ctx, chromedp.Evaluate[string](`window.location.href`))
+//
+// baseCtx must be a long-lived tab context; resolveForm derives its own short
+// lookup timeouts internally and parents any iframe contexts to baseCtx.
+func (p *Page) resolveForm(baseCtx context.Context) (context.Context, func(), form, bool, error) {
+	lookupCtx, cancel := context.WithTimeout(baseCtx, formTimeout)
+	defer cancel()
+	loc, err := chromedp.Run(lookupCtx, chromedp.Evaluate[string](`window.location.href`))
 	if err != nil {
 		return nil, noop, form{}, false, err
 	}
@@ -379,30 +449,30 @@ func (p *Page) resolveForm(ctx context.Context) (context.Context, func(), form, 
 		return nil, noop, form{}, false, nil
 	}
 	if f, ok := p.formFor(strings.ToLower(u.Host)); ok {
-		return p.ctx, noop, f, true, nil
+		return baseCtx, noop, f, true, nil
 	}
-	if targetCtx, detach, f, ok, err := p.findIframeForm(ctx); ok || err != nil {
+	if targetCtx, detach, f, ok, err := p.findIframeForm(lookupCtx, baseCtx); ok || err != nil {
 		return targetCtx, detach, f, ok, err
 	}
-	if f, ok, err := p.detectCustomDomainATS(ctx, u); ok || err != nil {
-		return p.ctx, noop, f, ok, err
+	if f, ok, err := p.detectCustomDomainATS(lookupCtx, u); ok || err != nil {
+		return baseCtx, noop, f, ok, err
 	}
-	if !p.hasEmbedHint(ctx, u) {
+	if !p.hasEmbedHint(lookupCtx, u) {
 		return nil, noop, form{}, false, nil
 	}
 	for deadline := time.Now().Add(formTimeout); time.Now().Before(deadline); {
-		if err := chromedp.Do(ctx, chromedp.Sleep(300*time.Millisecond)); err != nil {
+		if err := chromedp.Do(lookupCtx, chromedp.Sleep(300*time.Millisecond)); err != nil {
 			return nil, noop, form{}, false, err
 		}
-		if targetCtx, detach, f, ok, err := p.findIframeForm(ctx); ok || err != nil {
+		if targetCtx, detach, f, ok, err := p.findIframeForm(lookupCtx, baseCtx); ok || err != nil {
 			return targetCtx, detach, f, ok, err
 		}
 	}
 	return nil, noop, form{}, false, nil
 }
 
-func (p *Page) findIframeForm(ctx context.Context) (context.Context, func(), form, bool, error) {
-	infos, err := chromedp.Targets(ctx)
+func (p *Page) findIframeForm(lookupCtx, baseCtx context.Context) (context.Context, func(), form, bool, error) {
+	infos, err := chromedp.Targets(lookupCtx)
 	if err != nil {
 		return nil, noop, form{}, false, err
 	}
@@ -418,7 +488,7 @@ func (p *Page) findIframeForm(ctx context.Context) (context.Context, func(), for
 		if !ok {
 			continue
 		}
-		frameCtx, detach := chromedp.NewContext(p.ctx, chromedp.WithTargetID(info.TargetID), chromedp.WithDetachOnCancel())
+		frameCtx, detach := chromedp.NewContext(baseCtx, chromedp.WithTargetID(info.TargetID), chromedp.WithDetachOnCancel())
 		if err := chromedp.Do(frameCtx); err != nil {
 			detach()
 			return nil, noop, form{}, false, err
@@ -429,9 +499,12 @@ func (p *Page) findIframeForm(ctx context.Context) (context.Context, func(), for
 }
 
 func (p *Page) Fill(_ context.Context, c resume.Contact) (Result, error) {
-	lookupCtx, cancelLookup := context.WithTimeout(p.ctx, formTimeout)
-	defer cancelLookup()
-	targetCtx, detach, f, ok, err := p.resolveForm(lookupCtx)
+	baseCtx, detachTab, err := p.latestTabContext()
+	if err != nil {
+		return Result{}, err
+	}
+	defer detachTab()
+	targetCtx, detach, f, ok, err := p.resolveForm(baseCtx)
 	defer detach()
 	if err != nil || !ok {
 		return Result{}, err
@@ -439,13 +512,17 @@ func (p *Page) Fill(_ context.Context, c resume.Contact) (Result, error) {
 	return p.fillForm(targetCtx, f, c)
 }
 
-// FillCurrent fills whichever form is currently visible in the browser window,
-// allowing the user to navigate past "Apply Now" / login steps on multi-step
-// portals and trigger filling on demand.
+// FillCurrent fills whichever form is currently visible in the active tab
+// (including the newest tab spawned by clicking "Apply"), allowing the user to
+// navigate past "Apply Now" / login steps on multi-step portals and trigger
+// filling on demand.
 func (p *Page) FillCurrent(_ context.Context, c resume.Contact) (Result, error) {
-	lookupCtx, cancelLookup := context.WithTimeout(p.ctx, formTimeout)
-	defer cancelLookup()
-	targetCtx, detach, f, ok, err := p.resolveForm(lookupCtx)
+	baseCtx, detachTab, err := p.latestTabContext()
+	if err != nil {
+		return Result{}, err
+	}
+	defer detachTab()
+	targetCtx, detach, f, ok, err := p.resolveForm(baseCtx)
 	defer detach()
 	if err != nil {
 		return Result{}, err
@@ -453,7 +530,9 @@ func (p *Page) FillCurrent(_ context.Context, c resume.Contact) (Result, error) 
 	if ok {
 		return p.fillForm(targetCtx, f, c)
 	}
-	loc, err := chromedp.Run(lookupCtx, chromedp.Evaluate[string](`window.location.href`))
+	locCtx, cancelLoc := context.WithTimeout(baseCtx, formTimeout)
+	defer cancelLoc()
+	loc, err := chromedp.Run(locCtx, chromedp.Evaluate[string](`window.location.href`))
 	if err != nil {
 		return Result{}, err
 	}
@@ -462,36 +541,43 @@ func (p *Page) FillCurrent(_ context.Context, c resume.Contact) (Result, error) 
 		return Result{}, nil
 	}
 	p.allowGenericHost = strings.ToLower(u.Host)
-	return p.fillForm(p.ctx, genericATS, c)
+	return p.fillForm(baseCtx, genericATS, c)
 }
 
-func (p *Page) resolveActiveTarget(lookupCtx context.Context) (context.Context, func(), bool, error) {
-	targetCtx, detach, _, ok, err := p.resolveForm(lookupCtx)
+func (p *Page) resolveActiveTarget() (context.Context, func(), bool, error) {
+	baseCtx, detachTab, err := p.latestTabContext()
+	if err != nil {
+		return nil, noop, false, err
+	}
+	targetCtx, detach, _, ok, err := p.resolveForm(baseCtx)
 	if err != nil {
 		detach()
+		detachTab()
 		return nil, noop, false, err
 	}
 	if ok {
-		return targetCtx, detach, true, nil
+		return targetCtx, func() { detach(); detachTab() }, true, nil
 	}
 	detach()
-	loc, err := chromedp.Run(lookupCtx, chromedp.Evaluate[string](`window.location.href`))
+	locCtx, cancelLoc := context.WithTimeout(baseCtx, formTimeout)
+	loc, err := chromedp.Run(locCtx, chromedp.Evaluate[string](`window.location.href`))
+	cancelLoc()
 	if err != nil {
+		detachTab()
 		return nil, noop, false, err
 	}
 	u, err := url.Parse(loc)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
+		detachTab()
 		return nil, noop, false, nil
 	}
-	return p.ctx, noop, true, nil
+	return baseCtx, detachTab, true, nil
 }
 
 // ExtractQuestions scans the active application form (including supported
 // cross-origin iframes) for visible, empty custom text questions.
 func (p *Page) ExtractQuestions(_ context.Context) ([]Question, error) {
-	lookupCtx, cancelLookup := context.WithTimeout(p.ctx, formTimeout)
-	defer cancelLookup()
-	targetCtx, detach, ok, err := p.resolveActiveTarget(lookupCtx)
+	targetCtx, detach, ok, err := p.resolveActiveTarget()
 	defer detach()
 	if err != nil || !ok {
 		return nil, err
@@ -508,9 +594,7 @@ func (p *Page) FillAnswers(_ context.Context, answers map[string]string) ([]stri
 	if len(answers) == 0 {
 		return nil, nil
 	}
-	lookupCtx, cancelLookup := context.WithTimeout(p.ctx, formTimeout)
-	defer cancelLookup()
-	targetCtx, detach, ok, err := p.resolveActiveTarget(lookupCtx)
+	targetCtx, detach, ok, err := p.resolveActiveTarget()
 	defer detach()
 	if err != nil || !ok {
 		return nil, err
@@ -600,18 +684,23 @@ func (p *Page) fillForm(targetCtx context.Context, f form, c resume.Contact) (Re
 
 // AttachResume puts the file into the form's resume field.
 func (p *Page) AttachResume(_ context.Context, path string) error {
-	lookupCtx, cancelLookup := context.WithTimeout(p.ctx, formTimeout)
-	defer cancelLookup()
-	targetCtx, detach, f, ok, err := p.resolveForm(lookupCtx)
+	baseCtx, detachTab, err := p.latestTabContext()
+	if err != nil {
+		return err
+	}
+	defer detachTab()
+	targetCtx, detach, f, ok, err := p.resolveForm(baseCtx)
 	defer detach()
 	if err != nil {
 		return err
 	}
 	if !ok && p.allowGenericHost != "" {
-		loc, err := chromedp.Run(lookupCtx, chromedp.Evaluate[string](`window.location.href`))
+		locCtx, cancelLoc := context.WithTimeout(baseCtx, formTimeout)
+		loc, err := chromedp.Run(locCtx, chromedp.Evaluate[string](`window.location.href`))
+		cancelLoc()
 		if err == nil {
 			if u, err := url.Parse(loc); err == nil && u.Scheme == "https" && strings.ToLower(u.Host) == p.allowGenericHost {
-				targetCtx, f, ok = p.ctx, genericATS, true
+				targetCtx, f, ok = baseCtx, genericATS, true
 			}
 		}
 	}

@@ -100,16 +100,22 @@ func runReview(ctx context.Context, args []string, in io.Reader, out, errOut io.
 		return draftApplicationAnswers(ctx, c, master, locationPreference(s), j, questions)
 	}
 
+	sess := browser.NewSession(ctx, s.Browser.ProfileDir)
+	defer sess.Close()
+
 	p := newPrompter(ctx, in, out)
 	r := &review.Runner{
 		Repo: st, UserID: userID, Contact: master.Contact().MergeProfile(profile), ResumeHash: master.Hash,
 		RenderPDF: resume.RenderPDF, EditFile: editFile, Tailor: tailor, Draft: draft, Ask: p.line, AskOptional: p.optionalLine, Out: out,
 		Color: style.For(out), Threshold: s.Match.Threshold,
 		OpenSystem:       browser.OpenSystem,
+		IsDirectATS:      browser.IsDirectATSURL,
+		CopyClipboard:    browser.CopyToClipboard,
+		RevealFile:       browser.RevealFile,
 		UseSystemBrowser: *systemBrowser,
 		Open: func(ctx context.Context, url string) (review.Page, error) {
 			// Return a plain nil on failure, not a nil *browser.Page.
-			p, err := browser.Open(ctx, url)
+			p, err := sess.Open(ctx, url)
 			if err != nil {
 				return nil, err
 			}
